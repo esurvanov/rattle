@@ -10,14 +10,14 @@
 //! - A `"win64"` block names a library of the closed list. Otherwise `#[link(name = "mylib")]` over a function `send`
 //!   would silently get the `send` of `ws2_32`. As in Rust, the function itself may be in another library.
 //! - `kind = "raw-dylib"` binds a function to exactly this library, so there the list has to have it in this one.
-//! - The other kinds (`static`, `framework`) and arguments (`modifiers`, ..) are refused, since no step reads them.
+//! - Rust's other kinds (`static`, `framework`, ..) and arguments (`modifiers`, ..) are refused, since no step reads them.
 
 use crate::attributes::{
     Attributes, check_marks_agree, check_on_item, is_word, refuse, string_in,
 };
 use crate::collect::Kind;
 use crate::collect::known_imports::KNOWN_IMPORTS;
-use crate::error::Outcome;
+use crate::error::{Feature, Outcome};
 use crate::{Error, ForeignError};
 use syntax::{Attribute, ExprKind};
 
@@ -74,7 +74,7 @@ fn library<'s>(attribute: Attribute<'s>) -> Outcome<(&'s str, bool)> {
     if attribute.value().is_some() {
         return malformed;
     }
-    let (mut name, mut kind) = (None, None);
+    let (mut name, mut kind, mut has_more) = (None, None, false);
     for index in 0..attribute.arguments().len() {
         let ExprKind::Assign {
             op: None,
@@ -91,13 +91,18 @@ fn library<'s>(attribute: Attribute<'s>) -> Outcome<(&'s str, bool)> {
             name = Some(text);
         } else if is_word(place, "kind") && kind.is_none() {
             kind = Some(text);
+        } else if is_word(place, "modifiers") || is_word(place, "import_name_type") {
+            has_more = true;
         } else {
             return malformed;
         }
     }
+    let unsupported = Err((attribute.name().span(), Error::Unsupported(Feature::LinkArgument)));
     match (name, kind) {
+        (Some(_), None | Some("dylib" | "raw-dylib")) if has_more => unsupported,
         (Some(name), None | Some("dylib")) => Ok((name, false)),
         (Some(name), Some("raw-dylib")) => Ok((name, true)),
+        (Some(_), Some("static" | "framework" | "link-arg")) => unsupported,
         _ => malformed,
     }
 }

@@ -1,13 +1,13 @@
 // Copyright 2026 Open Rattle contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! `std::os::windows::io` and `#[link(..)]`, run on Windows: Winsock itself takes the sockets of `std::net`. rustc
-//! compiles this file too, and there it passes as well. It prints `raw sockets ok`, or exits with the number of the
-//! first check that failed.
+//! `std::os::windows::io`, by way of the `prelude`, and `#[link(..)]`, run on Windows: Winsock itself takes the
+//! sockets of `std::net`. rustc compiles this file too, and there it passes as well. It prints `raw sockets ok`, or
+//! exits with the number of the first check that failed.
 
 use std::io::Write;
 use std::net::{TcpListener, TcpStream, UdpSocket};
-use std::os::windows::io::{AsRawSocket, RawSocket};
+use std::os::windows::prelude::*;
 
 #[repr(C)]
 #[derive(Clone, Copy)]

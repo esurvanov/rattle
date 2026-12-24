@@ -25,25 +25,67 @@ error: this attribute has the wrong form
 error: this attribute has the wrong form
   --> link.rt:22:3
    |
-22 | #[link(name = "a", kind = "static")]
+22 | #[link(name = "a", kind = "dylib", kind = "dylib")]
    |   ^^^^
 
 error: this attribute has the wrong form
   --> link.rt:25:3
    |
-25 | #[link(name = "a", modifiers = "+whole-archive")]
+25 | #[link = "a"]
+   |   ^^^^
+
+error: this attribute has the wrong form
+  --> link.rt:28:3
+   |
+28 | #[link("a")]
+   |   ^^^^
+
+error: this attribute has the wrong form
+  --> link.rt:31:3
+   |
+31 | #[link(name = "a", kind = "unknown")]
+   |   ^^^^
+
+error: not supported yet: a `#[link(..)]` with `modifiers` or a kind other than `dylib` and `raw-dylib`
+  --> link.rt:34:3
+   |
+34 | #[link(name = "a", kind = "static")]
+   |   ^^^^
+
+error: not supported yet: a `#[link(..)]` with `modifiers` or a kind other than `dylib` and `raw-dylib`
+  --> link.rt:37:3
+   |
+37 | #[link(name = "a", modifiers = "+whole-archive")]
+   |   ^^^^
+
+error: not supported yet: a `#[link(..)]` with `modifiers` or a kind other than `dylib` and `raw-dylib`
+  --> link.rt:40:3
+   |
+40 | #[link(name = "a", kind = "raw-dylib", modifiers = "+verbatim")]
    |   ^^^^
 
 error: only an `extern "system"` or `"win64"` block in a build for Windows can have the kind `raw-dylib`, and only once
-  --> link.rt:28:3
+  --> link.rt:43:3
    |
-28 | #[link(name = "a", kind = "raw-dylib")]
+43 | #[link(name = "a", kind = "raw-dylib")]
+   |   ^^^^
+
+error: only an `extern "system"` or `"win64"` block in a build for Windows can have the kind `raw-dylib`, and only once
+  --> link.rt:53:3
+   |
+53 | #[link(name = "kernel32", kind = "raw-dylib")]
    |   ^^^^
 
 error: this attribute can't go here
-  --> link.rt:31:3
+  --> link.rt:56:3
    |
-31 | #[link(name = "a")]
+56 | #[link(name = "a")]
    |   ^^^^
 
-found 8 errors
+error: this attribute can't go here
+  --> link.rt:60:3
+   |
+60 | #[link(name = "a")]
+   |   ^^^^
+
+found 15 errors

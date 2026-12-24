@@ -1,10 +1,10 @@
-error: Windows' own functions come from `bcryptprimitives`, `iphlpapi`, `kernel32` and `ws2_32`. To call a library of your own, declare its functions in an `extern "C"` block and give the link its DLL with `--image`
+error: Windows' own functions come from `bcryptprimitives`, `iphlpapi`, `kernel32` and `ws2_32`. To call any other library, declare its functions in an `extern "C"` block and give the link its DLL with `--image`
  --> refused.rt:7:3
   |
 7 | #[link(name = "mylib")]
   |   ^^^^
 
-error: Windows' own functions come from `bcryptprimitives`, `iphlpapi`, `kernel32` and `ws2_32`. To call a library of your own, declare its functions in an `extern "C"` block and give the link its DLL with `--image`
+error: Windows' own functions come from `bcryptprimitives`, `iphlpapi`, `kernel32` and `ws2_32`. To call any other library, declare its functions in an `extern "C"` block and give the link its DLL with `--image`
   --> refused.rt:12:3
    |
 12 | #[link(name = "mylib", kind = "raw-dylib")]
@@ -28,4 +28,10 @@ error: only an `extern "system"` or `"win64"` block in a build for Windows can h
 31 | #[link(name = "ws2_32", kind = "raw-dylib")]
    |   ^^^^
 
-found 5 errors
+error: Windows' own functions come from `bcryptprimitives`, `iphlpapi`, `kernel32` and `ws2_32`. To call any other library, declare its functions in an `extern "C"` block and give the link its DLL with `--image`
+  --> refused.rt:34:3
+   |
+34 | #[link(name = "kernel32.dll")]
+   |   ^^^^
+
+found 6 errors

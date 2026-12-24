@@ -73,7 +73,7 @@ unsafe extern "system" {
 
 As in Rust, a block of `"C"`, `"system"` or `"win64"` can name the library of its functions. The name is checked and then dropped: a build for Windows takes the functions of a `"win64"` block from the closed list of Windows functions and those of a `"C"` block from the DLL of `--image`, and a build for Linux takes all of them from the image. So what a name could promise and not keep is refused:
 
-- In a build for Windows, a `"win64"` (or `"system"`) block has to name a library of the closed list, in any case: `bcryptprimitives`, `iphlpapi`, `kernel32` or `ws2_32`. The function may be in another one of them, as in Rust. Functions of your own DLL go in a `"C"` block, whose name can be any.
+- In a build for Windows, a `"win64"` (or `"system"`) block has to name a library of the closed list: `bcryptprimitives`, `iphlpapi`, `kernel32` or `ws2_32`, in capitals or not, and without `.dll`. The function may be in another one of them, as in Rust. Functions of your own DLL go in a `"C"` block, whose name can be any.
 - `kind = "raw-dylib"` binds the functions to the library that it names, so the list has to have each of them in that one. It is for these blocks only, once on each.
 - `kind = "dylib"` is the same as no kind. Other kinds and `modifiers` are refused.
 

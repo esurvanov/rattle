@@ -31,4 +31,7 @@ unsafe extern "C" {
 #[link(name = "ws2_32", kind = "raw-dylib")]
 unsafe extern "system" {}
 
+#[link(name = "kernel32.dll")]
+unsafe extern "system" {}
+
 fn main() {}

@@ -21,6 +21,13 @@ unsafe extern "system" {
     fn random(data: *mut u8, count: usize) -> i32;
 }
 
+// The kind binds the functions, and the other name says nothing of them.
+#[link(name = "ws2_32")]
+#[link(name = "kernel32", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn GetCurrentProcessId() -> u32;
+}
+
 // This one comes from the DLL of `--image`, whatever its name is.
 #[link(name = "mylib")]
 unsafe extern "C" {
@@ -33,6 +40,7 @@ fn main() {
         closesocket(0);
         WSAGetLastError();
         random(&mut byte, 1);
+        GetCurrentProcessId();
         mine();
     }
 }
