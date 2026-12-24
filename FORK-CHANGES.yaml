@@ -1231,6 +1231,7 @@ files:
   - {"path": "rattle/tests/prover/imports.sh", "change": "edited", "why": "The library's theorem step is given --then-typing"}
   - {"path": "rattle/tests/prover/large.sh", "change": "edited", "why": "The library's theorem step is given --then-typing"}
   - {"path": "rattle/tests/prover/refusals.sh", "change": "edited", "why": "The library's theorem step is given --then-typing"}
+  - {"path": "rattle/tests/prover/refusals.sh", "change": "edited", "why": "Test that the proof of a source with a U+FEFF at its start is current until the file changes (#1710)"}
   - {"path": "rattle/tests/prover/steps.sh", "change": "edited", "why": "The library's theorem step is given --then-typing"}
   - {"path": "rattle/tests/prover/swapped.sh", "change": "edited", "why": "The library's theorem step is given --then-typing"}
   - {"path": "rattle/tests/prover/axioms/refusals.sh", "change": "edited", "why": "The library's theorem step is given --then-typing"}
@@ -1286,6 +1287,7 @@ files:
   - {"path": "rattle/compiler/syntax/tests/src/items.rt", "change": "edited", "why": "A missing `,` in a list is reported as `,` or the closing bracket"}
   - {"path": "rattle/compiler/syntax/expand/src/conditions.rt", "change": "edited", "why": "The build's configuration says whether a crate checks at run time (`has_checks`), as `has_lossy_casts` says whether `as` wraps."}
   - {"path": "rattle/compiler/driver/src/modules.rt", "change": "edited", "why": "`Session::set_checks`, beside `set_lossy_casts`."}
+  - {"path": "rattle/compiler/driver/src/modules.rt", "change": "edited", "why": "Keep whether a U+FEFF came before a source, and give the bytes as they were read (#1710)"}
   - {"path": "rattle/compiler/driver/src/modules/rs_files.rt", "change": "edited", "why": "A `.rs` file loses one U+FEFF at its start and no second one, as in rustc (#1710)"}
   - {"path": "rattle/compiler/resolve/src/collect/options.rt", "change": "edited", "why": "A crate that the build asked for checks gets the dialect's `checked_operations` in every module; it is in `is_same`."}
   - {"path": "rattle/compiler/resolve/src/definitions.rt", "change": "edited", "why": "`prints_panics`: a crate that is unconfined, or is built with checks, prints its panics and knows their place."}
@@ -1298,6 +1300,7 @@ files:
   - {"path": "rattle/compiler/cli/rattle/src/build/jobs.rt", "change": "edited", "why": "A build's session turns the run-time checks on for each crate that is not a library's, unless `--unchecked`."}
   - {"path": "rattle/compiler/cli/rattle/src/build.rt", "change": "edited", "why": "`--unchecked` makes the build say so in a note."}
   - {"path": "rattle/compiler/cli/rattle/src/inputs.rt", "change": "edited", "why": "The checksum of a crate's options has `--checks`, so a kept session notices the change."}
+  - {"path": "rattle/compiler/cli/rattle/src/inputs.rt", "change": "edited", "why": "The checksum of a source is of all its bytes, a U+FEFF at its start included (#1710)"}
   - {"path": "rattle/tests/unproved/BUILD.bazel", "change": "edited", "why": "`checks_test`: an unproved build checks at run time."}
   - {"path": "rattle/tests/unproved/pointers.sh", "change": "edited", "why": "The build says `--unchecked`: a baseline build with checks refuses the static that points to a dependency function that holds a place."}
   - {"path": "rattle/compiler/backend/tests/steps.sh", "change": "edited", "why": "The steps of a crate that is not the library's say `--checks`, as `build` checks it, so that both give one executable."}
