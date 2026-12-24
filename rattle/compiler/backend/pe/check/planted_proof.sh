@@ -13,7 +13,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 workspace=$(cd "$here/../../../.." && pwd)
 package=compiler/backend/pe/pe_hash
 [ $# -gt 0 ] || set -- bazel
-work=$(mktemp -d)
+# Bazel drops a folder of `--package_path` that it doesn't find, so the path is made absolute (TMPDIR can be relative).
+work=$(mktemp -d) && [ -d "$work" ] && work=$(realpath "$work") || { echo "FAIL  mktemp made no folder" >&2; exit 1; }
 trap 'rm -rf "$work"' EXIT
 
 # name | exact text in src/lib.rt | replacement | what antt's error must name
@@ -26,7 +27,10 @@ bugs=(
 prove() {
   (cd "$workspace" && "${bazel[@]}" test --curses=no --test_output=errors --package_path="$work/$1:%workspace%" "//$package:pe_hash_test" 2>&1)
 }
-copy() { mkdir -p "$work/$1/$package" && cp -r "$workspace/$package/." "$work/$1/$package/"; }
+# copy NAME: a failure ends the script, since Bazel takes the checkout's package if the copy has no BUILD.bazel.
+copy() {
+  mkdir -p "$work/$1/$package" && cp -r "$workspace/$package/." "$work/$1/$package/" || { echo "FAIL  $1: the crate could not be copied" >&2; exit 1; }
+}
 
 bazel=("$@")
 copy unchanged
