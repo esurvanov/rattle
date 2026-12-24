@@ -3,35 +3,35 @@
 
 //! The build id, by which debuggers and profilers match an executable with its symbols.
 
+ghost { from Rattle.encoding.specs.Checksum use hash_of };
+ghost { from Rattle.link.specs.Internal.BuildId use hash_of_words };
+
 use super::SymbolTable;
 use super::format::{NT_GNU_BUILD_ID, put_u32s, put_u64s};
 use crate::Rope;
 use crate::section::Sizes;
 use pool::Pool;
-use std::hash::{FoldHasher, Hasher};
 
 const PIECE_BYTES: usize = 32 << 10;
 
 /// A fast hash of what is loaded, and of the symbols. It isn't cryptographic.
 #[partial]
 pub fn compute(sizes: &Sizes, entry: u64, body: &Rope, symbols: &SymbolTable, pool: &Pool) -> u64 {
-    let mut hasher = FoldHasher::default();
-    hasher.write_u64(entry);
-    hasher.write_u64(sizes.locals_end());
-    hasher.write_u64(sizes.align());
-    hash_rope(&mut hasher, body, pool);
-    hash_rope(&mut hasher, &symbols.entries, pool);
-    hash_rope(&mut hasher, &symbols.names, pool);
-    hasher.finish()
+    let mut words = vec![entry, sizes.locals_end(), sizes.align()];
+    hash_rope(&mut words, body, pool);
+    hash_rope(&mut words, &symbols.entries, pool);
+    hash_rope(&mut words, &symbols.names, pool);
+
+    hash_words(&words)
 }
 
-/// Hashes pieces of a fixed size in parallel, so the result doesn't depend on where batches end.
+/// Adds the hashes of pieces of a fixed size, made in parallel, so the result doesn't depend on where batches end.
 /// A hole counts by its place and size.
 #[partial]
-fn hash_rope(hasher: &mut FoldHasher, rope: &Rope, pool: &Pool) {
+fn hash_rope(words: &mut Vec<u64>, rope: &Rope, pool: &Pool) {
     let pieces = pieces_of(rope);
     for hash in pool.map(&pieces, |piece| hash_piece(piece)) {
-        hasher.write_u64(hash);
+        words.push(hash);
     }
 
     let mut stored: u64 = 0;
@@ -39,8 +39,8 @@ fn hash_rope(hasher: &mut FoldHasher, rope: &Rope, pool: &Pool) {
         let (bytes, zeros) = run.parts();
         stored = stored.wrapping_add(bytes.len() as u64);
         if zeros > 0 {
-            hasher.write_u64(stored);
-            hasher.write_u64(zeros as u64);
+            words.push(stored);
+            words.push(zeros as u64);
         }
     }
 }
@@ -83,10 +83,21 @@ fn hash_piece(parts: &[&[u8]]) -> u64 {
     hash_bytes(&bytes)
 }
 
-fn hash_bytes(bytes: &[u8]) -> u64 {
-    let mut hasher = FoldHasher::default();
-    hasher.write(bytes);
-    hasher.finish()
+/// Hashes the words, each as 8 bytes with the lowest first.
+pub(crate) fn hash_words(words: &[u64]) -> u64
+    ensures { result ≡ hash_of_words words.now }
+{
+    let mut bytes = Vec::new();
+    put_u64s(&mut bytes, words);
+    hash_bytes(&bytes)
+}
+
+/// Each step of this checksum is one to one in what it has so far (`compiler/encoding/lemmas/Mixing.antt`), so no word
+/// makes it forget the words before.
+pub(crate) fn hash_bytes(bytes: &[u8]) -> u64
+    ensures { result ≡ hash_of bytes.now }
+{
+    u64::from_le_bytes(encoding::checksum_of(bytes))
 }
 
 pub fn note(build_id: u64) -> Vec<u8> {

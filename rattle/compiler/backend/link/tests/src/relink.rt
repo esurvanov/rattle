@@ -625,3 +625,29 @@ fn slots_that_grow_move_clear_of_their_neighbors() {
         assert!(neighbor < grown || neighbor >= grown.saturating_add(size as usize));
     }
 }
+
+/// `FoldHasher`, which made the new build id before, forgot the first link at a patch whose second word is this number.
+#[test]
+fn a_patch_keeps_what_the_build_id_says_of_the_first_link() {
+    let constant = |item: u64, words: [u64; 3]| {
+        let mut bytes = Vec::new();
+        for it in words {
+            bytes.extend_from_slice(&it.to_le_bytes());
+        }
+        let contents = Contents::Constant(Data::new(bytes, Vec::new(), 8));
+        Batch::new(vec![Definition::new(declaration(symbol(item), 0), contents)])
+    };
+    let id_after_patch = |first: u64| {
+        let (entry, mut output) = (calls_main(), Output::new());
+        for word in [0, 0x9e37_79b9_7f4a_7c15] {
+            let items = [constant(4, [first; 3]), constant(9, [5, word, 6])];
+            assert!(output.update(vec![Object::from_batches(
+                with_main(&entry, &items),
+                Vec::new()
+            )]));
+        }
+        assert!(output.was_patched);
+        number(&output.file, 0x1d8, 8)
+    };
+    assert_ne!(id_after_patch(1), id_after_patch(2));
+}
