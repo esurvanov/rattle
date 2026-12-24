@@ -13,7 +13,7 @@ Writes a PE32+ executable (a Windows `.exe`) for x86-64: the counterpart of the 
 | `src/mapped.rt` | the headers and import tables of an image whose sections lie at the same offsets in the file as in memory, on pages: the form in which the linker can write its one layout as a PE. `../windows/src/image.rt` calls it |
 | `src/tests.rt` | `#[test]`s that read the output back at the offsets of the specification |
 | `specs/Lib.antt` | the headers and the relocation table as bytes, in AnTT |
-| `check/` | `check.sh`, `planted.sh` and the reader |
+| `check/` | `check.sh`, `planted.sh`, `planted_proof.sh` and the reader |
 | `hello/` | `write_hello PATH` writes a `hello.exe` that prints a line and exits with 7 |
 
 Every header field names the section of Microsoft's "PE Format" specification that it follows. The output is the same on every run: time stamp 0, checksum 0, no Rich header.
@@ -24,7 +24,7 @@ Every image has a debug directory (data directory 6) with one entry of type 16, 
 
 - The directory, its 28-byte entry and the 36 bytes of data (a length word, 32, and the hash) are in a section, since Microsoft's `dumpbin` fails with an internal error on a directory that is in none. `write` puts them at the end of `.rdata` (so `.rdata` is always there), and `mapped::tables` after its relocation table, in the last section.
 - The entry's `Characteristics`, `TimeDateStamp` and version fields are 0, as in the COFF header: the file has no date.
-- The hash is the SHA-256 of the file, with the hash's own 32 bytes read as zeros. The same input gives the same bytes. antt's cache trusts it, so every byte has to count (the DLL that holds antt has an id of its own, which antt adds). `FoldHasher` is faster, but where eight bytes at a certain place are its own multiplier, it forgets all that it has read before. `rattle.exe` uses it, and holds the number at such places. The ELF writer hashes with it in pieces of 32 KiB, so there it can forget no more than the piece that it is in.
+- The hash is the SHA-256 of the file, with the hash's own 32 bytes read as zeros. The same input gives the same bytes. antt's cache trusts it, so every byte has to count (the DLL that holds antt has an id of its own, which antt adds). `FoldHasher` is faster, but where eight bytes at a certain place are its own multiplier, it forgets all that it has read before. `rattle.exe` uses it, and holds the number at such places. The ELF writer hashes with it in pieces of 32 KiB, so there it can forget no more than the piece that it is in. The relinker's id (`link/src/relink/image.rt`) can forget more: the first link and the patches before one.
 - `write` seals the file itself. For an image that `mapped` lays out, the caller joins the pieces and calls `seal(&mut file)`: the hash covers the headers, the sections and the tables, so it needs the whole file. `seal` also fills in the entry's `PointerToRawData`, which only the section table can say.
 
 ## What is checked, and what is not
@@ -43,6 +43,8 @@ Proved, in the crate `pe_hash`, by `bazel test //compiler/backend/pe/pe_hash:pe_
 - `put_own_hash(file, at)` changes only the 32 bytes from `at`, and what it puts there is the SHA-256 of the file with these bytes as zeros.
 - Both end, and neither panics nor overflows. A caller has to show that `at + 32` is within the file: `seal` isn't proved, so it asserts that.
 - `pe_hash/proofs/Vectors.antt` runs the transcription itself on three of the messages whose hashes are known ("abc", the empty one, and one of 56 bytes).
+
+`check/planted_proof.sh [BAZEL ...]` plants two bugs in copies of `pe_hash`, and requires that the proof refuses each with the error that the script names, and that the unchanged crate passes: the length is cast to `u32`, which doesn't hold every length, and the hash's own bytes are read as ones. `planted.sh` builds with `--unproved`, so it never tries the proof.
 
 This proof is about the hashing, and would not have caught the fault that made SHA-256 necessary. The build id was four `FoldHasher`s, whose code did what it was meant to, but which forget all that came before certain eight bytes. A proof that code computes a given hash doesn't say that the hash is a good one. The test `build_id_changes_with_a_byte_before_the_multiplier_of_fold_hasher` catches that fault. That nobody finds two files with one SHA-256 is an assumption, not a theorem.
 
