@@ -1,6 +1,6 @@
 # pe
 
-Writes a PE32+ executable (a Windows `.exe`) for x86-64: the counterpart of the ELF writer in `../link`, for step 3 of `rfcs/0000-windows-target.md`. Nothing calls it yet, so no build changes.
+Writes a PE32+ executable (a Windows `.exe`) for x86-64: the counterpart of the ELF writer in `../link`, for step 3 of `rfcs/0000-windows-target.md`. The linker for Windows (`../windows`) calls `mapped` and `seal`. Only the tests and `hello/` call `write`.
 
 | Part | What it does |
 |---|---|
@@ -10,7 +10,7 @@ Writes a PE32+ executable (a Windows `.exe`) for x86-64: the counterpart of the 
 | `pe_hash/` | a crate of its own, which is proved: SHA-256, and `put_own_hash`, which puts a file's hash into the file |
 | `src/imports.rt` | the `.idata` section: DLL names, function names, and the import address table (IAT) that code calls through |
 | `src/relocations.rt` | the `.reloc` section: one block of `IMAGE_REL_BASED_DIR64` entries for each page that holds an address |
-| `src/mapped.rt` | the headers and import tables of an image whose sections lie at the same offsets in the file as in memory, on pages: the form in which the linker can write its one layout as a PE. Nothing calls it yet |
+| `src/mapped.rt` | the headers and import tables of an image whose sections lie at the same offsets in the file as in memory, on pages: the form in which the linker can write its one layout as a PE. `../windows/src/image.rt` calls it |
 | `src/tests.rt` | `#[test]`s that read the output back at the offsets of the specification |
 | `specs/Lib.antt` | the headers and the relocation table as bytes, in AnTT |
 | `check/` | `check.sh`, `planted.sh` and the reader |
@@ -24,7 +24,7 @@ Every image has a debug directory (data directory 6) with one entry of type 16, 
 
 - The directory, its 28-byte entry and the 36 bytes of data (a length word, 32, and the hash) are in a section, since Microsoft's `dumpbin` fails with an internal error on a directory that is in none. `write` puts them at the end of `.rdata` (so `.rdata` is always there), and `mapped::tables` after its relocation table, in the last section.
 - The entry's `Characteristics`, `TimeDateStamp` and version fields are 0, as in the COFF header: the file has no date.
-- The hash is the SHA-256 of the file, with the hash's own 32 bytes read as zeros. The same input gives the same bytes. antt's cache trusts it, so every byte has to count (the DLL that holds antt has an id of its own, which antt adds). `FoldHasher` is faster, but where eight bytes at a certain place are its own multiplier, it forgets all that it has read before, and that number is in every program that uses it. The ELF writer hashes with it in pieces of 32 KiB, so there it can forget no more than the piece that it is in.
+- The hash is the SHA-256 of the file, with the hash's own 32 bytes read as zeros. The same input gives the same bytes. antt's cache trusts it, so every byte has to count (the DLL that holds antt has an id of its own, which antt adds). `FoldHasher` is faster, but where eight bytes at a certain place are its own multiplier, it forgets all that it has read before. `rattle.exe` uses it, and holds the number at such places. The ELF writer hashes with it in pieces of 32 KiB, so there it can forget no more than the piece that it is in.
 - `write` seals the file itself. For an image that `mapped` lays out, the caller joins the pieces and calls `seal(&mut file)`: the hash covers the headers, the sections and the tables, so it needs the whole file. `seal` also fills in the entry's `PointerToRawData`, which only the section table can say.
 
 ## What is checked, and what is not
@@ -34,7 +34,7 @@ Checked by running, with no Bazel: `check/check.sh COMPILER [OUT]` takes any `ra
 - The crate's `#[test]`s (`src/tests.rt`), each in a process of its own, as `rattle_test` runs them. They read the output back at the offsets of the specification.
 - `check/check_image.py`, a second reader of `hello.exe`, written from the specification with Python's own modules only. It reads the debug directory and recomputes the build id with Python's `hashlib`. `objdump -p -h -d` and Windows' `dumpbin /headers /imports /relocations` read the same file.
 - `specs/Lib.antt` is accepted by `antt`, and what it defines for the sizes of `hello.exe` equals the file's headers and relocation table.
-- `check/planted.sh COMPILER` plants bugs (`SizeOfImage`, an import name, a missing relocation block, and for the build id: the entry's type, the length word, the bytes that are hashed, a step of the hash, the directory's size, the data's address, and a file that is never sealed), each in a copy of the crate, and requires that `check.sh` fails with the named tests and the named rule of the reader.
+- `check/planted.sh COMPILER` plants bugs (`SizeOfImage`, an import name, a missing relocation block, and for the build id: the entry's type, the length word, the bytes that are hashed, a step of the hash, the directory's size, the data's address, its place in the file, a directory in no section, and a file that is never sealed), each in a copy of the crate, and requires that `check.sh` fails with the named tests and the named rule of the reader.
 - `hello.exe` runs on Windows x86-64 at a random base address, prints its line and exits with 7: `cmd /v:on /c "hello.exe & echo exit=!errorlevel!"`.
 
 Proved, in the crate `pe_hash`, by `bazel test //compiler/backend/pe/pe_hash:pe_hash_test`, with no axiom:
