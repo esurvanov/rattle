@@ -1,0 +1,32 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// What `#[link(..)]` refuses in every build. A build for Windows refuses more: `tests/unproved/std_windows/link`.
+
+#[link(name = "c")]
+#[link(name = "m", kind = "dylib")]
+unsafe extern "C" {}
+
+#[link]
+unsafe extern "C" {}
+
+#[link(kind = "dylib")]
+unsafe extern "C" {}
+
+#[link(name = "")]
+unsafe extern "C" {}
+
+#[link(name = "a", name = "b")]
+unsafe extern "C" {}
+
+#[link(name = "a", kind = "static")]
+unsafe extern "C" {}
+
+#[link(name = "a", modifiers = "+whole-archive")]
+unsafe extern "C" {}
+
+#[link(name = "a", kind = "raw-dylib")]
+unsafe extern "C" {}
+
+#[link(name = "a")]
+fn not_a_block() {}
