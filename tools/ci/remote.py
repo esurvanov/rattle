@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Runs the Bazel targets that a change reaches on BuildBuddy's remote executors, and says honestly how it went.
+
+    python3 tools/ci/remote.py run --root . --shards shards.json --instance pr-123 [--compiler WORDS]
+
+The job `rattle-remote` of ci.yml calls this. It never decides that something passed by itself: the answer is `pass` only
+when Bazel exits with 0 for every target of the selection, and every other answer (`unavailable`, `failed`, `timeout`,
+`skipped`) makes ci.yml run the jobs that run today, on the runners of GitHub. tools/ci/gate.py then lets those jobs be
+skipped only after `pass`.
+
+What it keeps, and test_remote.py keeps each:
+
+* The key (`BUILDBUDDY_API_KEY`, in the environment) reaches Bazel through a credential helper, tools/ci/buildbuddy-helper.
+  It is never in a command line, a file or a build event stream: Bazel writes every `--remote_header` into the build event
+  files and into java.log of its output base, so none is used, and `--build_event_*` and `--bes_*` are refused.
+* The output base is searched for the key when the run ends, and java.log is removed whatever happened.
+* Only the `rattle` workspace goes: a selection that reaches another workspace (the proofs of `stack/`) is not covered, and
+  the answer is `skipped`.
+* The cache is named for the pull request (`--remote_instance_name pr-NUMBER`): what another pull request wrote is never read.
+* The compiler is not built here. rattle/build/rattle is the one that the job `rattle-compiler` built (the bootstrap, whose
+  stages 4 and 5 are compared there) or the one of main's cache. Measured: Bazel on an older compiler cannot build a tree whose
+  rules use an option the older one lacks (docs/ci.md, "BuildBuddy").
+
+Standard library only; Bazel is the one other thing it needs.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+KEY_VARIABLE = "BUILDBUDDY_API_KEY"
+HOST = "remote.buildbuddy.io"
+WORKSPACE = "rattle"
+OUTCOMES = ("pass", "failed", "unavailable", "timeout", "skipped")
+# Bazel's own words for a refusal of the service, as they appear in its output (the first group), and its exit codes for an
+# error of the remote side (34, 32) or of the machine (36, 37). Anything else that is not 0 is a failure of a target.
+REFUSED = re.compile(r"UNAUTHENTICATED|PERMISSION_DENIED|RESOURCE_EXHAUSTED|UNAVAILABLE|DEADLINE_EXCEEDED|exceeding your organization"
+                     r"|Invalid API key|quota|rate limit|Connection refused|Unable to connect|Failed to connect|No route to host", re.I)
+WARNED = re.compile(r"^WARNING: Remote (Cache|Execution)", re.M)
+UNAVAILABLE_CODES = {32, 34, 36, 37}
+FORBIDDEN_FLAGS = ("--build_event", "--bes_", "--remote_header", "--remote_cache_header", "--remote_exec_header",
+                   "--remote_downloader_header", "--experimental_build_event", "--execution_log")
+BAZEL_FLAGS = ["--config=buildbuddy"]
+TEST_FLAGS = ["--define", "checked=off", "--keep_going", "--flaky_test_attempts=2", "--test_output=errors"]
+BUILD_FLAGS = ["--define", "checked=off", "--keep_going", "--norun_validations"]
+
+
+def labels_of(shards):
+    """(labels of the rattle workspace, the other workspaces that the selection reaches), from the file that `select` wrote."""
+    labels, others = [], set()
+    for kind in ("tests", "proofs"):
+        for shard in shards.get(kind, []):
+            if shard.get("ws") == WORKSPACE:
+                labels += shard.get("labels", [])
+            else:
+                others.add(shard.get("ws"))
+    # What `select` could not fit into a shard is still a target that the change reaches: it runs here too.
+    for item in shards.get("not_run", []):
+        ws, _, label = str(item).partition(":")
+        if ws == WORKSPACE and label:
+            labels.append(label)
+        elif ws != WORKSPACE:
+            others.add(ws)
+    return sorted(set(labels)), sorted(o for o in others if o)
+
+
+def instance_name(event, number, ref=""):
+    """The cache that this run reads and writes. A pull request has its own; nothing else is ever named here."""
+    if event == "pull_request" and str(number).isdigit():
+        return f"pr-{number}"
+    raise ValueError("a run that is not for a pull request has no cache of its own to name here")
+
+
+def check_arguments(args, key=""):
+    """Refuses a command line that would carry the key or open a stream that does. -> the list, for the call."""
+    for a in args:
+        if any(a.startswith(f) for f in FORBIDDEN_FLAGS):
+            raise ValueError(f"{a.split('=')[0]} is not allowed: Bazel would write the key into a file with it")
+        if key and key in a:
+            raise ValueError("the key is in the command line")
+    return args
+
+
+def bazel_command(bazel, verb, root_flags, instance, helper, targets_file, key=""):
+    """The command of one Bazel call. The helper is a path; the key is not in it."""
+    return check_arguments([bazel, verb, *(TEST_FLAGS if verb == "test" else BUILD_FLAGS), *BAZEL_FLAGS,
+                            f"--remote_instance_name={instance}", f"--credential_helper={HOST}={helper}",
+                            *root_flags, f"--target_pattern_file={targets_file}"], key)
+
+
+def classify(status, output, timed_out=False):
+    """-> (outcome, reason). Only status 0 is a pass; the rest is why the run was not one."""
+    if timed_out:
+        return "timeout", "Bazel did not finish in the time that this job allows"
+    if status == 0 and WARNED.search(output or ""):
+        # Measured: with a key that BuildBuddy refuses, Bazel prints this warning and builds on the client with exit 0.
+        # That run may be real, but it is not the run that was asked for and its time is not bounded here.
+        return "unavailable", "Bazel warned about the remote service and may have run everything on the client"
+    if status == 0:
+        return "pass", "every target of the selection passed"
+    if status in UNAVAILABLE_CODES or REFUSED.search(output or ""):
+        return "unavailable", f"the service or the machine refused (Bazel status {status})"
+    return "failed", f"Bazel status {status}: a target did not pass, or did not build"
+
+
+def lockfile_flag(cwd):
+    return "--lockfile_mode=error" if (Path(cwd) / "MODULE.bazel.lock").is_file() else "--lockfile_mode=update"
+
+
+def leaked(folder, key):
+    """The files directly in the output base (and in `server/`) that hold the key. java.log is where Bazel puts it."""
+    if not key:
+        return []
+    needle = key.encode()
+    out = []
+    base = Path(folder)
+    for path in [p for p in base.glob("*") if p.is_file()] + [p for p in base.glob("server/*") if p.is_file()]:
+        try:
+            if needle in path.read_bytes():
+                out.append(str(path))
+        except OSError:
+            pass
+    return out
+
+
+def clean_output_base(base, key):
+    """Removes java.log* and says which file still has the key. Called whatever the run did."""
+    if not base:
+        return []
+    for path in Path(base).glob("java.log*"):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    return leaked(base, key)
+
+
+def write_outputs(path, **values):
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            for k, v in values.items():
+                fh.write(f"{k}={v}\n")
+
+
+def summary_text(outcome, reason, instance, checked, compiler, seconds, notes=()):
+    head = {"pass": "**Passed on BuildBuddy.**", "skipped": "Not run on BuildBuddy.",
+            "failed": "**Failed on BuildBuddy** (the jobs that run on GitHub give the answer).",
+            "unavailable": "BuildBuddy could not be used (the jobs that run on GitHub give the answer).",
+            "timeout": "BuildBuddy took too long (the jobs that run on GitHub give the answer)."}[outcome]
+    lines = ["## Rattle on BuildBuddy", "", head, "", reason, ""]
+    lines += [f"- cache of this run: `{instance}`", f"- targets: {checked}", f"- compiler: {compiler}", f"- seconds: {seconds}"]
+    lines += [f"- {n}" for n in notes]
+    lines += ["", "A result computed on somebody else's machines. The merge queue and a release do not rely on it."]
+    return "\n".join(lines) + "\n"
+
+
+class Run:
+    """One call of Bazel, with its output kept for `classify` and echoed to the log."""
+
+    def __init__(self, cwd, env, timeout):
+        self.cwd, self.env, self.deadline = cwd, env, time.monotonic() + timeout
+
+    def __call__(self, command):
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            return None, ""
+        try:
+            done = subprocess.run(command, cwd=self.cwd, env=self.env, capture_output=True, text=True, timeout=left, errors="replace")
+        except subprocess.TimeoutExpired as e:
+            text = (e.stdout or b"") if isinstance(e.stdout, str) else ""
+            return None, text
+        text = done.stdout + done.stderr
+        print(text[-5000000:])
+        return done.returncode, text
+
+
+def run(a, bazel_call=None, now=time.monotonic):
+    """The whole job. -> the outcome. `bazel_call(command) -> (status or None for a timeout, text)` is replaceable for tests."""
+    key = os.environ.get(KEY_VARIABLE, "")
+    started = now()
+    root = Path(a.root)
+    cwd = root / WORKSPACE
+    shards = json.loads(Path(a.shards).read_text(encoding="utf-8"))
+    labels, others = labels_of(shards)
+    state = {"outcome": "skipped", "reason": "", "checked": len(labels), "compiler": a.compiler or "the one in rattle/build/rattle", "notes": []}
+
+    def finish():
+        seconds = int(now() - started)
+        text = summary_text(state["outcome"], state["reason"], a.instance, state["checked"], state["compiler"], seconds, state["notes"])
+        print(text)
+        if a.summary:
+            with open(a.summary, "a", encoding="utf-8") as fh:
+                fh.write(text)
+        write_outputs(a.github_output, outcome=state["outcome"], checked=state["checked"] if state["outcome"] == "pass" else "none",
+                      compiler=state["compiler"].split(" ")[0])
+        return state["outcome"]
+
+    if shards.get("errors"):
+        state["reason"] = "the selection of targets had errors, so it is not known what this change reaches"
+        return finish()
+    if others:
+        state["reason"] = f"the change also reaches the workspace(s) {', '.join(others)}, which are not run here"
+        return finish()
+    if not key:
+        state["outcome"], state["reason"] = "unavailable", f"{KEY_VARIABLE} is empty: no key for this run (a fork, or the secret is not set)"
+        return finish()
+    if not labels:
+        state.update(outcome="pass", reason="the change reaches no test or proof in this workspace: nothing to run")
+        return finish()
+    helper = (HERE / "buildbuddy-helper").resolve()
+    work = Path(tempfile.mkdtemp(prefix="remote-", dir=os.environ.get("RUNNER_TEMP") or None))
+    output_user_root = work / "out"
+    env = dict(os.environ, **{KEY_VARIABLE: key})
+    call = bazel_call or Run(cwd, env, a.limit_minutes * 60)
+    root_flags = [lockfile_flag(cwd)]
+    startup = [f"--output_user_root={output_user_root}", f"--bazelrc={HERE / 'buildbuddy.bazelrc'}"]
+
+    def go(verb, targets, label, extra=()):
+        file = work / f"{label}.targets"
+        file.write_text("\n".join(targets) + "\n", encoding="utf-8")
+        cmd = bazel_command(a.bazel, verb, [*root_flags, *extra], a.instance, helper, file, key)
+        return call([cmd[0], *startup, *cmd[1:]])
+
+    def verdict(status, text):
+        return classify(status if status is not None else 1, text, timed_out=status is None)
+
+    def body():
+        status, text = go("test", labels, "tests")
+        outcome, why = verdict(status, text)
+        state.update(outcome=outcome, reason=why)
+
+    try:
+        body()
+    finally:
+        base = _output_base(call, startup)
+        call([a.bazel, *startup, "shutdown"])
+        found = clean_output_base(base or output_user_root, key) + leaked(output_user_root, key)
+        if found:
+            state["notes"].append("the key was found in a file of the output base, so the run is not counted: " + ", ".join(found))
+            state["outcome"], state["reason"] = "failed", "the key of the service was found in a file that this run left behind"
+        shutil.rmtree(work, ignore_errors=True)
+    return finish()
+
+
+def _output_base(call, startup):
+    status, text = call(["bazel", *startup, "info", "output_base"])
+    return text.strip().splitlines()[-1] if status == 0 and text.strip() else None
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--root", required=True)
+    r.add_argument("--shards", required=True)
+    r.add_argument("--instance", required=True)
+    r.add_argument("--compiler", default="", help="words for the summary: where the compiler of this run came from and its sha256")
+    r.add_argument("--limit-minutes", type=float, default=50)
+    r.add_argument("--bazel", default="bazel")
+    r.add_argument("--summary")
+    r.add_argument("--github-output")
+    a = ap.parse_args(argv)
+    try:
+        outcome = run(a)
+    except Exception as e:  # noqa: BLE001  whatever went wrong, the answer is "not available" and the GitHub jobs run
+        print(f"remote.py: {type(e).__name__}: {e}")
+        write_outputs(a.github_output, outcome="unavailable", checked="none", compiler="none")
+        outcome = "unavailable"
+    return 0 if outcome in OUTCOMES else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

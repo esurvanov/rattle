@@ -56,7 +56,7 @@ Nobody merges `main` into a branch to keep it current, and a merge does not star
 ## Rules every workflow keeps (`tools/ci/workflow_rules.py`)
 
 Every action is pinned to a full commit; `permissions: {}` at the top; no write permission except where named; no
-`pull_request_target` or `workflow_run`; no secret and no self-hosted runner in a workflow a pull request starts;
+`pull_request_target` or `workflow_run`; no secret and no self-hosted runner in a workflow a pull request starts (one exception, below: the key of BuildBuddy);
 a time limit on every job; a concurrency group on every workflow; `persist-credentials: false` on every checkout;
 no text a pull request author chose inside a script. The plan and the gate are taken from the base of the change, so
 a change cannot loosen the rule that judges it.
@@ -150,6 +150,129 @@ not require the Rattle jobs, says `NOT RUN` in its summary and in `ci-ok`'s, and
 
 A compiler can build only a tree whose language it knows. A change that adds a language feature the cached compiler does not have
 cannot be built by it: `rattle-compiler` then tries the seed, and if that fails too, the change needs a newer seed first.
+
+## BuildBuddy: the same targets on remote machines, off until a switch is turned
+
+A pull request like the rollup needs about 53 minutes until the compiler is built, and then 28 jobs of 30 to 60 minutes for the
+tests and proofs. BuildBuddy's remote executors ran `//compiler:proved` (307 tests) in 16 minutes from a 4-CPU client, so the
+job `rattle-remote` of ci.yml runs the targets that `rattle-select` found on them. It is **off**: it runs only when the repository
+variable `BUILDBUDDY` is `on` (every pull request from this repository) or the number of one pull request, and the secret `BUILDBUDDY_API_KEY` exists (the command is at the end of this section).
+
+**When it runs.** For a pull request from this repository, after `rattle-select`, `rattle-stamp` and, when the change needs its own
+compiler, `rattle-compiler`. A fork's pull request gets no secret from GitHub and keeps today's jobs. A draft, the merge queue,
+a push to main and the nightly run do not use it: the nightly run (below) judges `main` again on GitHub's own runners with no
+remote cache, and a release is proved on machines that we run, so a result from somebody else's cache is not what lets a release out.
+
+**What it replaces.** Only the shards of `rattle-tests` and `rattle-proofs` (up to 28 jobs). The compiler is still built by
+`rattle-compiler` (the bootstrap) when the change needs one, or is main's from the cache: the job takes the compiler that the
+shards would have used, so the tests judge the compiler of the change, not preview 2's. Whether Bazel on BuildBuddy could build
+the compiler as well was measured on two trees, from a 4-CPU client, with the preview 2 compiler as the given one:
+
+| tree | `//compiler/cli/rattle:rattle` built by the given compiler | built again by that result |
+|---|---|---|
+| main at `bc4574bdf` | 976 s on an empty cache, exit 0 | 645 s, exit 0, **the same bytes** |
+| the rollup (#365) | 646 s, then exit 1: `rattle theorem` got `--then-typing`, which the older compiler does not know | not reached |
+
+So where the given compiler knows every option that the tree's rules use, Bazel builds the compiler remotely in about a quarter of
+an hour and the second build reproduces the first byte for byte (what stages 4 and 5 of the bootstrap compare). Where a change adds
+an option and uses it in the same tree, which is what the rollup does, only the bootstrap can build it, and a try would cost
+11 minutes before it fails. The bootstrap therefore stays on GitHub; moving it to BuildBuddy is a separate change that needs
+a rule that decides which of the two a change needs.
+
+**How it says yes.** `tools/ci/remote.py` calls Bazel once for all targets of the selection (the ones that did not fit a shard
+as well) and writes `outcome=pass` only for exit status 0. `failed`, `unavailable` (a refusal, a limit, a missing key, a
+machine that is gone, or Bazel's own warning about the remote service: with a key that BuildBuddy refuses, Bazel measured exit 0 after running on the client), `timeout` and `skipped` (a selection that reaches another workspace or had errors) all say no. The job
+never fails by itself (`continue-on-error`), so a dead run cannot hide the jobs below. `rattle-tests` and `rattle-proofs` run
+unless the run succeeded **and** said `pass`; `ci-ok` excuses them being skipped only then (`gate.py`, `remote_passed`). Nothing
+else is excused: not the compiler job, not any other job, not a pass without a count of targets. If BuildBuddy is down, over its
+limit or refuses the key, the answer is `unavailable` and the shards run as today, so a run is slower by the time that the
+attempt took, never green by accident. The planted bugs in the block of `controls.py` that is headed BuildBuddy guard this.
+
+**The key.** It is in the environment of one step, and reaches Bazel through a credential helper (`tools/ci/buildbuddy-helper`),
+not through `--remote_header`: Bazel writes every header into the build event files and into `java.log` of the output base.
+`remote.py` refuses `--build_event*`, `--bes_*`, `--execution_log*` and any header flag, passes no results page, removes
+`java.log*` when it ends and counts the run as failed when the key is found in any file of the output base.
+`workflow_rules.py` keeps the one exception to "no secret in a pull request's workflow": the job `rattle-remote` of ci.yml, with
+`github.event_name == 'pull_request'`, `github.event.pull_request.head.repo.full_name == github.repository` and
+`contains(format(',on,{0},', github.event.pull_request.number), format(',{0},', vars.BUILDBUDDY))` as terms of its `if:` and one `env:` line that reads the secret.
+A pull request from this repository runs the workflow file of its own merge commit, so its author can change that job: anyone
+with write access can read this key, as they can read every secret of the repository. This is why the key must be of the weakest kind
+that works (a CAS-only key, below) and why nothing that BuildBuddy says decides a release.
+
+**What the key can do, and what still catches it.** `ci-ok` of a pull request is what lets a change into `main` (as long as the merge
+queue is not switched on, see "Without the merge queue" below), and with `rattle-remote` the green of `rattle-tests` and `rattle-proofs` rests on BuildBuddy's answer. Whoever can make
+that answer false for a pull request can let a failing test or proof pass there. What can do that depends on the **kind of key**.
+What BuildBuddy's source says (read in `master`, December 2026; not tried with our account): a read-only key is refused by
+`Execute` ("remote execution requires an API key with write capability"); a CAS-only key (capability `CAS_WRITE`) may execute and
+may write the content store but not the action cache (`UpdateActionResult` needs `CACHE_WRITE`, and without it the server answers
+"ok" and stores nothing); the executors write the action result of what they ran themselves, after running it. So with a
+CAS-only key nobody can put a result of their own into the action cache, only run actions on our executors. BuildBuddy's page on
+keys describes only the read-only box; whether the web page offers CAS-only, or only the API (`CreateApiKey` with the capability),
+has to be looked at when the key is made. Until the key is CAS-only, the switch stays off.
+
+| Somebody with a CAS-only key (our rule) | Why |
+|---|---|
+| **could** use up our free quota | `Execute` is allowed for `CAS_WRITE`: they can run any action on our executors |
+| **could** put files into the content store | `CAS_WRITE`; a file is stored under its own hash, so it replaces nothing |
+| **could not** write an action result, so cannot make a failing test count as passed through the cache | `UpdateActionResult` needs `CACHE_WRITE`; without it the server stores nothing; `--noremote_upload_local_results` makes our own client not try |
+| **could not** get an executor to store a false result for our test | an executor runs the command of the action whose digest is asked for, and the digest covers the command and every input |
+| **could not** read another pull request's cache | not tested; the instance names are separate by convention only, and nothing binds a key to a name. Their reading changes no verdict |
+
+| Somebody with a key that may write the action cache | Why |
+|---|---|
+| **could** write a false "passed" result for the action of a test, into the cache name of a pull request (`pr-NUMBER`, guessable) | the key may write any instance name; nothing binds a key to one |
+| **could** do it without a trace in the pull request | they get the key by a throw-away branch whose workflow prints it: a pull request from this repository runs the workflow file of its own commit, and that is not reviewed first |
+| **could not** make that false result count anywhere but in a pull request's own `rattle-remote` | the nightly run, the release proofs and every other workflow use no remote cache and never read the name (tests: `BuildBuddyStaysInOnePlace`) |
+
+What catches a false answer of either kind: **a second person's review** of the pull request, which must show a change to the tests
+or to the code that the test judges; **the nightly run** (below), which builds and runs every test and proof of `main` on GitHub's
+own runners with no remote cache and opens the issue `CI lane red: nightly` when one fails, at the latest the night after the merge
+(it runs only when `main` changed since its last green night); and **the full proof run on our own machine before each release**,
+with no remote cache. A pull request that is not merged leaves nothing in `main`.
+
+What the key does **not** change: whoever can push a branch to this repository can edit `ci.yml` in it, and the run of that branch uses
+the edited file, with or without BuildBuddy; `.github/` and `tools/` belong to `@rattle-foundation/core` in `CODEOWNERS`, so a
+change there needs that review before it is merged, and `ci-ok` takes `gate.py` from the base. That is the same protection as
+before this change.
+
+**Trying a key before it is switched on.** Two probes, from any Linux machine with Bazel, with the key in `BUILDBUDDY_API_KEY` (the first
+shows that the key may execute, the second that it may not write the action cache). Run once with the key that is to be used.
+
+```
+git clone --depth 1 https://github.com/rattle-foundation/rattle.git r && H=$PWD/r/tools/ci/buildbuddy-helper
+# 1. executes: a normal run on a pull request that touches Rattle (BUILDBUDDY=NUMBER), outcome=pass, and a second run shows cache hits
+# 2. writes no action result: the second build must NOT say "remote cache hit"
+mkdir probe && cd probe && printf 'module(name = "probe")\n' > MODULE.bazel
+printf 'genrule(name = "g", outs = ["o"], cmd = "date +%%s%%N > $@")\n' > BUILD.bazel
+FL="--remote_cache=grpcs://remote.buildbuddy.io --remote_instance_name=probe-$RANDOM --spawn_strategy=local --credential_helper=remote.buildbuddy.io=$H --remote_upload_local_results"
+bazel --output_user_root=/tmp/o1 build //:g $FL; bazel --output_user_root=/tmp/o2 build //:g $FL
+```
+
+With a key that may write the action cache the second build says `1 remote cache hit` (measured with our current key, in an
+instance made for the probe, and the same build in another instance said `1 local`); with a CAS-only key it must say `1 local`.
+
+If a CAS-only key cannot execute, or the web page cannot make one, the fallback is a cache name that nobody can guess: in the
+step of `rattle-remote`, `--instance "pr-$NUMBER-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"`.
+A key that may write can then write only to names that exist after the run starts, which takes a workflow of the pull request
+itself (so a change in `.github/`, which core reviews). The price: no two runs share anything, so every push to a pull request
+runs every target it touches again; the cold cost of a typical pull request is not measured (`//compiler:proved` from an empty
+cache took 973 s on a 4-CPU client).
+
+**Limits and price.** The free plan allows 80 Linux cores and 100 GB of cache transfer a month and sets no hard stop (BuildBuddy
+says it will get in touch). The trial used about 0.3 GB of transfer for a run of all 4,494 tests and 17.6 core-hours of executor time;
+`//compiler:proved` alone was 5,733 core-seconds and about 0.8 GB up. After the plan's limits the service answers with a refusal, which is `unavailable`: the shards run
+on GitHub as before. Nothing is bought automatically.
+
+**Switch.** The repository variable `BUILDBUDDY` is the one word. Unset, empty or anything else: off. `on`: every pull request from this
+repository. A pull request's number (`398`): that one only. The second variable `BUILDBUDDY_COMPARE=on` makes `rattle-tests` and
+`rattle-proofs` run as today even after a pass, so that both answers can be compared; it changes nothing else.
+`tools/ci/compare_remote.py run.log` (the log of `gh run view RUN --log`) lists, per target, what only one side ran and where the
+verdicts differ.
+Off: `gh variable delete BUILDBUDDY --repo rattle-foundation/rattle` (the secret can stay; no job reads it then).
+
+**Who can read the key.** Everybody with write access to the repository (see "What the key can do" above), and anybody the key is
+given to. Fork pull requests get no secret. Off: `gh variable delete BUILDBUDDY --repo rattle-foundation/rattle`; to remove the key
+as well, `gh secret delete BUILDBUDDY_API_KEY --repo rattle-foundation/rattle` and revoke it at BuildBuddy.
 
 ## What a hosted runner has, and what that decides
 
