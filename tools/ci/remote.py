@@ -18,7 +18,7 @@ What it keeps, and test_remote.py keeps each:
 * The output base is searched for the key when the run ends, and java.log is removed whatever happened.
 * Only the `rattle` workspace goes: a selection that reaches another workspace (the proofs of `stack/`) is not covered, and
   the answer is `skipped`.
-* No result comes from a cache, because the key may be able to write one (FRESH_FLAGS, FRESH_STARTUP; test_workflow_rules.py
+* No result comes from a cache, so a pass does not depend on who may write one (FRESH_FLAGS, FRESH_STARTUP; test_workflow_rules.py
   keeps them): Bazel asks for none, and every action says `no-remote-cache`, which makes BuildBuddy run it for this call instead
   of giving it the answer of an identical one that somebody else started. The cache name is new in every run as well
   (`pr-NUMBER-` and 128 random bits). A run that reports a cache hit all the same is not a pass.

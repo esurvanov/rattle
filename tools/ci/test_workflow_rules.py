@@ -531,7 +531,7 @@ class BuildBuddyStaysInOnePlace(unittest.TestCase):
 
 
 class BuildBuddyGivesNoVerdictFromACache(unittest.TestCase):
-    """The key may be able to write BuildBuddy's action cache, so a pass must not rest on anything that was there before the run."""
+    """A pass must not rest on anything that was there before the run, whoever may write the cache."""
 
     def command(self, verb):
         import remote

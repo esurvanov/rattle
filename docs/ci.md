@@ -204,8 +204,8 @@ workflow": the job `rattle-remote` of ci.yml, with `github.event_name == 'pull_r
 `env:` line that reads the secret. A pull request from this repository runs the workflow file of its own merge commit, so its
 author can change that job: anyone with write access can read this key, as they can read every secret of the repository.
 
-**No verdict from a cache.** The key may be able to write BuildBuddy's action cache (measured on 23 December), so anybody who has
-it can store any "result" for any action, under any cache name. A pass therefore rests on actions that ran for this call:
+**No verdict from a cache.** The job doesn't rely on what the key may do or on what a cache holds. A pass rests on actions that ran for
+this call:
 
 | What `remote.py` passes | What it does |
 |---|---|
