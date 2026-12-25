@@ -446,8 +446,8 @@ class Stamp(unittest.TestCase):
         self.assertIn("x86-model", beside)
         for name in sorted(beside):
             self.assertTrue(C.is_input(f"{name}/src/probe.rs"), f"../{name} is read by the bootstrap scripts")
-        # the folders of rattle/ (a copy of the scripts alone, as the planted bugs run in, has none: then the known ones)
-        folders = {d.name for d in (repo / "rattle").iterdir() if d.is_dir()} if (repo / "rattle/compiler").is_dir() else \
+        # The folders of rattle/, and the known ones: the planted bugs run in a copy that has only a few of them.
+        folders = {d.name for d in (repo / "rattle").iterdir() if d.is_dir()} | \
             {"compiler", "library", "bazel", "bootstrap", "reference", "logic", "antt", "docs", "tests", "examples", "third_party", "tools"}
         for name in sorted(inside & folders):
             self.assertTrue(C.is_input(f"rattle/{name}/probe"), f"{name}/ is read by the bootstrap scripts")
