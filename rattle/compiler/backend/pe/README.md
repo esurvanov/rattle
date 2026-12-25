@@ -10,7 +10,7 @@ Writes a PE32+ executable (a Windows `.exe`) for x86-64: the counterpart of the 
 | `pe_hash/` | a crate of its own, which is proved: SHA-256, and `put_own_hash`, which puts a file's hash into the file |
 | `src/imports.rt` | the `.idata` section: DLL names, function names, and the import address table (IAT) that code calls through |
 | `src/relocations.rt` | the `.reloc` section: one block of `IMAGE_REL_BASED_DIR64` entries for each page that holds an address |
-| `src/mapped.rt` | the headers and import tables of an image whose sections lie at the same offsets in the file as in memory, on pages: the form in which the linker can write its one layout as a PE. `../windows/src/image.rt` calls it |
+| `src/mapped.rt` | the headers and import tables of an image whose sections each start on a page, in the file and in memory. The linker's own sections have the same offset in the file as address in memory (RVA), so it can write its one layout as a PE. `.idata`, which follows them, has a file offset and an RVA of its own, since the zeros at the end of `.data` are only in memory. `../windows/src/image.rt` calls it |
 | `src/tests.rt` | `#[test]`s that read the output back at the offsets of the specification |
 | `specs/Lib.antt` | the headers and the relocation table as bytes, in AnTT |
 | `check/` | `check.sh`, `planted.sh`, `planted_proof.sh` and the reader |
