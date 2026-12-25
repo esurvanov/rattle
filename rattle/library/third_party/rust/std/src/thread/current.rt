@@ -8,6 +8,7 @@ use core::sync::atomic::AtomicUsize;
 use core::time::Duration;
 use crate::alloc::Global;
 use crate::fmt::{self, Debug, Formatter};
+use crate::os::linux;
 use crate::string::String;
 use crate::sync::Arc;
 use crate::third_party::parker::token::Token;
@@ -71,12 +72,24 @@ access::thread_local! {
     static CURRENT: Option<Thread> = None;
 }
 
-/// It reads a thread local, so another one's destructor may come too late to call it.
+/// Whether this is the thread that the process started with. Linux gives that one the process's own number, and
+/// foreign code may have started any other, so having spawned none says nothing.
+#[partial]
+#[never_panics]
+#[unconfined]
+fn is_initial() -> bool {
+    linux::gettid() == linux::getpid()
+}
+
+/// It reads a thread local, so another one's destructor may come too late to call it. The first call on a thread
+/// that `spawn` didn't name asks Linux whether it is the main thread.
+#[partial]
+#[never_panics]
+#[unconfined]
 pub fn current() -> Thread {
     let thread = match CURRENT.replace(None) {
         Some(thread) => thread,
-        // Until the first spawn, only the main thread runs.
-        None if !super::has_spawned() => Thread::new(Some(String::from("main"))),
+        None if is_initial() => Thread::new(Some(String::from("main"))),
         None => Thread::new(None),
     };
     CURRENT.replace(Some(thread.clone()));
@@ -85,6 +98,7 @@ pub fn current() -> Thread {
 
 /// Waits for an `unpark`, unless there has been one since the last call.
 #[partial]
+#[unconfined]
 pub fn park()
     panics_only_if { ⊥ }
 {
@@ -93,6 +107,9 @@ pub fn park()
 }
 
 /// The same, for at most this long. It may return sooner for no reason.
+#[partial]
+#[never_panics]
+#[unconfined]
 pub fn park_timeout(timeout: Duration) {
     let Thread(state) = current();
     state.token.park_timeout(timeout);

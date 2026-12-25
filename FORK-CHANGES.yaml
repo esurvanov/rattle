@@ -321,7 +321,7 @@ files:
   - {"path": "rattle/compiler/antt-facade/BUILD.bazel", "change": "edited", "why": "Run the facade's unit tests, which cover reading a stored interface by position (#291)"}
   - {"path": "rattle/compiler/antt-facade/src/interface.rs", "change": "edited", "why": "Windows: read a stored interface by position with `seek_read`, and unit tests for it (#291)"}
   - {"path": "rattle/bootstrap/image/allocator.rs", "change": "edited", "why": "Windows: reserve address space and commit each span, `DiscardVirtualMemory` for `madvise`; Unix unchanged (#291)"}
-  - {"path": "rattle/library/std/specs/Allows.antt", "change": "edited", "why": "The system calls of the DNS settings' functions that may read an interface's index, which #148 left out, so that std's theorem holds again"}
+  - {"path": "rattle/library/std/specs/Allows.antt", "change": "edited", "why": "The system calls of the DNS settings' functions that may read an interface's index, which #148 left out, so that std's theorem holds again; what the naming of a thread asks Linux"}
   - {"path": "rattle/compiler/cli/rattle/src/build/crates.rt", "change": "edited", "why": "A crate says whether it is built for Windows (#294)"}
   - {"path": "rattle/compiler/cli/rattle/src/build/jobs.rt", "change": "edited", "why": "A build's session is told the target, and at O3 for Windows keeps each crate's roots (#294); `as` keeps the low bits of a number that doesn't fit, as in Rust, since a build proves nothing"}
   - {"path": "rattle/compiler/cli/src/arguments.rt", "change": "edited", "why": "`--target`, and the steps that refuse `x86_64-windows` (#294), `build` too, in a program that does not run on Windows (`host::links_windows`), and with a dev build or `--incremental` in one that does, except `link`, which only `link_windows` does (#294); a Windows program spells each source root with `/` (#291); `object -O3` takes the target too (#294); `--lossy-casts CRATE`, which the steps that make or check a proof refuse; a `build` for Windows takes `--image` as `link` does (#291); `wants_notes_of` answers for one crate of a `build` (#294)"}
@@ -644,7 +644,7 @@ files:
   - {"path": "rattle/examples/zlib/bytes/proofs/Lib.antt", "change": "edited", "why": "Proofs of the match helpers' new `next` and `exact` clauses"}
   - {"path": "rattle/examples/zlib/bytes/proofs/Words.antt", "change": "edited", "why": "Lemmas on little-endian words that the match helpers' new clauses need"}
   - {"path": "rattle/examples/zlib/bytes/src/lib.rt", "change": "edited", "why": "The match helpers also promise that a match shorter than the limit ends at a differing byte"}
-  - {"path": "rattle/library/std/src/panic/hook.rt", "change": "edited", "why": "The default hook's line starts with `thread 'NAME' `, as rustc's does"}
+  - {"path": "rattle/library/std/src/panic/hook.rt", "change": "edited", "why": "The default hook's line starts with `thread 'NAME' `, as rustc's does; only the main thread is called `main` there"}
   - {"path": "rattle/compiler/resolve/specs/Allows.antt", "change": "edited", "why": "The derived `clone` of the new enum `Convention` (#886)"}
   - {"path": "rattle/tests/errors/dialect/alignments.stderr", "change": "edited", "why": "Expect the message that #229 gave repr(C) on an enum"}
   - {"path": "rattle/tests/errors/foreign/definitions.rt", "change": "edited", "why": "`\"sysv64\"` stands where `\"system\"` was the refused ABI, since `\"system\"` is accepted now (#886)"}
@@ -1295,7 +1295,9 @@ files:
   - {"path": "rattle/library/std/specs/Lib.antt", "change": "edited", "why": "Let clauses in std name ASCII's classes"}
   - {"path": "rattle/library/std/src/ffi.rt", "change": "edited", "why": "Names that Rust deprecated or moved and keeps, so older code builds"}
   - {"path": "rattle/library/std/src/fs.rt", "change": "edited", "why": "Names that Rust deprecated or moved and keeps, so older code builds"}
-  - {"path": "rattle/library/std/src/lang/rust/thread.rt", "change": "edited", "why": "`Debug` that prints what Rust's does"}
+  - {"path": "rattle/library/std/src/lang/rust/thread.rt", "change": "edited", "why": "`Debug` that prints what Rust's does; `spawn` may ask Linux whether its caller is the main thread"}
+  - {"path": "rattle/library/third_party/rust/std/src/thread/current.rt", "change": "edited", "why": "The main thread is named `main`, as in Rust"}
+  - {"path": "rattle/tests/library/threads/BUILD.bazel", "change": "edited", "why": "The test `names`"}
   - {"path": "rattle/library/std/src/lib.rt", "change": "edited", "why": "The module `ascii`, for the deprecated `AsciiExt`"}
   - {"path": "rattle/library/std/src/panic.rt", "change": "edited", "why": "Names that Rust deprecated or moved and keeps, so older code builds"}
   - {"path": "rattle/library/std/src/prelude.rt", "change": "edited", "why": "The preludes of each edition by name, as in Rust"}
