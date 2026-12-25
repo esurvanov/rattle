@@ -46,19 +46,19 @@ error: this attribute has the wrong form
 31 | #[link(name = "a", kind = "unknown")]
    |   ^^^^
 
-error: not supported yet: a `#[link(..)]` with `modifiers` or a kind other than `dylib` and `raw-dylib`
+error: not supported yet: a `#[link(..)]` with `modifiers` or `import_name_type`, or with a kind other than `dylib` and `raw-dylib`
   --> link.rt:34:3
    |
 34 | #[link(name = "a", kind = "static")]
    |   ^^^^
 
-error: not supported yet: a `#[link(..)]` with `modifiers` or a kind other than `dylib` and `raw-dylib`
+error: not supported yet: a `#[link(..)]` with `modifiers` or `import_name_type`, or with a kind other than `dylib` and `raw-dylib`
   --> link.rt:37:3
    |
 37 | #[link(name = "a", modifiers = "+whole-archive")]
    |   ^^^^
 
-error: not supported yet: a `#[link(..)]` with `modifiers` or a kind other than `dylib` and `raw-dylib`
+error: not supported yet: a `#[link(..)]` with `modifiers` or `import_name_type`, or with a kind other than `dylib` and `raw-dylib`
   --> link.rt:40:3
    |
 40 | #[link(name = "a", kind = "raw-dylib", modifiers = "+verbatim")]

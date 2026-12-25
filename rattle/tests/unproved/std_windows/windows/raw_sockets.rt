@@ -18,6 +18,9 @@ struct PollFd {
 }
 
 const POLLRDNORM: i16 = 0x100;
+const POLLERR: i16 = 1;
+const POLLHUP: i16 = 2;
+const POLLNVAL: i16 = 4;
 
 #[link(name = "ws2_32")]
 unsafe extern "system" {
@@ -44,22 +47,38 @@ fn port(socket: RawSocket) -> u16 {
     if result == 0 { u16::from_be_bytes([name[2], name[3]]) } else { 0 }
 }
 
-/// How many sockets can be read within `timeout` milliseconds, which is 0 or 1 here.
+/// Whether the number is a `SOCKET` itself and not a descriptor of `std`, which is the `SOCKET` plus 1. Windows gives a
+/// multiple of 4. The other checks don't tell the two apart: Winsock took the number plus 1 as the same socket.
+fn is_whole(socket: RawSocket) -> bool {
+    socket != 0 && socket % 4 == 0
+}
+
+/// 1 if the socket can be read within `timeout` milliseconds, 0 if not, and -1 if `WSAPoll` fails or reports an error, a
+/// hangup or a number that is no socket, all of which it counts as an answer too.
 fn readable(socket: RawSocket, timeout: i32) -> i32 {
     let mut fd = PollFd { socket: socket as usize, events: POLLRDNORM, revents: 0 };
-    unsafe { WSAPoll(&mut fd, 1, timeout) }
+    let count = unsafe { WSAPoll(&mut fd, 1, timeout) };
+    let is_error = fd.revents & (POLLERR | POLLHUP | POLLNVAL) != 0;
+    match count {
+        0 => 0,
+        1 if !is_error && fd.revents & POLLRDNORM != 0 => 1,
+        _ => -1,
+    }
 }
 
 fn main() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     check(1, port(listener.as_raw_socket()) == address.port());
+    check(11, is_whole(listener.as_raw_socket()));
     check(2, readable(listener.as_raw_socket(), 0) == 0);
 
     let mut client = TcpStream::connect(address).unwrap();
     check(3, port(client.as_raw_socket()) == client.local_addr().unwrap().port());
+    check(12, is_whole(client.as_raw_socket()));
     check(4, readable(listener.as_raw_socket(), 5000) == 1);
     let (server, _) = listener.accept().unwrap();
+    check(13, is_whole(server.as_raw_socket()));
     check(5, readable(server.as_raw_socket(), 0) == 0);
     client.write_all(b"x").unwrap();
     check(6, readable(server.as_raw_socket(), 5000) == 1);
@@ -67,6 +86,7 @@ fn main() {
 
     let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
     check(8, port(udp.as_raw_socket()) == udp.local_addr().unwrap().port());
+    check(14, is_whole(udp.as_raw_socket()));
 
     let mut bytes = [0u8; 32];
     check(9, unsafe { ProcessPrng(bytes.as_mut_ptr(), bytes.len()) } != 0);

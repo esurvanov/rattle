@@ -75,9 +75,9 @@ As in Rust, a block of `"C"`, `"system"` or `"win64"` can name the library of it
 
 - In a build for Windows, a `"win64"` (or `"system"`) block has to name a library of the closed list: `bcryptprimitives`, `iphlpapi`, `kernel32` or `ws2_32`, in capitals or not, and without `.dll`. The function may be in another one of them, as in Rust. Functions of your own DLL go in a `"C"` block, whose name can be any.
 - `kind = "raw-dylib"` binds the functions to the library that it names, so the list has to have each of them in that one. It is for these blocks only, once on each.
-- `kind = "dylib"` is the same as no kind. Other kinds and `modifiers` are refused.
+- `kind = "dylib"` is the same as no kind. Other kinds, `modifiers` and `import_name_type` are refused.
 
-The tests are [`tests/errors/foreign/link.rt`](../../../../tests/errors/foreign/link.rt), and `link/` and `windows/raw_sockets.rt` in `tests/unproved/std_windows`.
+The tests are [`tests/errors/foreign/link.rt`](../../../../tests/errors/foreign/link.rt) and the `link_*.rt` beside it, and `link/`, `raw_sockets/`, `windows/raw_sockets.rt` and `windows/net/raw_numbers.rt` in `tests/unproved/std_windows`.
 
 ### `"system"`
 

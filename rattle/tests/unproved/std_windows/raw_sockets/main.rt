@@ -1,0 +1,59 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `as_raw_socket` of `std` for Windows (`os/windows/io.rt`), run on Linux over the types of `std::net` as they are
+//! here. Those keep any number as their descriptor, so each check gives one the descriptor of a `SOCKET`
+//! (`os/windows/net/descriptor.rt`) and asks for the `SOCKET` back. No socket is made, and none is closed: a program on
+//! Windows does that (`../windows/net/raw_numbers.rt`). The program returns the number of the first check that fails,
+//! and 0 if all pass.
+
+#![dialect(Rust)]
+
+mod os;
+
+pub mod net {
+    pub use std::net::{TcpListener, TcpStream, UdpSocket};
+}
+
+use net::{TcpListener, TcpStream, UdpSocket};
+use os::windows::io::AsRawSocket;
+use os::windows::net::descriptor_of;
+use std::mem::forget;
+use std::os::fd::{AsRawFd, FromRawFd};
+
+/// The descriptor that the type keeps, and what `as_raw_socket` makes of it.
+fn numbers<T: FromRawFd + AsRawFd + AsRawSocket>(descriptor: i32) -> (i32, u64) {
+    let owner = unsafe { T::from_raw_fd(descriptor) };
+    let found = (owner.as_raw_fd(), owner.as_raw_socket());
+    // Its drop would close a descriptor that is not the program's.
+    forget(owner);
+    found
+}
+
+fn main() -> u8 {
+    let mut number = 0;
+    let kinds: [(&str, fn(i32) -> (i32, u64)); 3] =
+        [("TcpStream", numbers::<TcpStream>), ("TcpListener", numbers::<TcpListener>), ("UdpSocket", numbers::<UdpSocket>)];
+    for (name, numbers) in kinds {
+        for socket in [4, 0x1A4, 0x7FFF_FFFC] {
+            number += 1;
+            let descriptor = descriptor_of(socket).unwrap().cast_signed();
+            let found = numbers(descriptor);
+            if found != (descriptor, socket as u64) {
+                println!("check {number}: {name} of the SOCKET {socket} gives {found:?}");
+                return number;
+            }
+        }
+        // A file's handle, and a number with its top bit set, are no sockets: `INVALID_SOCKET`.
+        for descriptor in [8, i32::MIN + 5] {
+            number += 1;
+            let found = numbers(descriptor);
+            if found != (descriptor, u64::MAX) {
+                println!("check {number}: {name} of the descriptor {descriptor} gives {found:?}");
+                return number;
+            }
+        }
+    }
+    println!("raw_sockets: {number} checks passed");
+    0
+}

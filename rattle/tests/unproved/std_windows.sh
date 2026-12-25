@@ -46,6 +46,7 @@
 #    `std_windows/process_helpers/`, with a `kernel32` of the program's own too;
 #  * `streams.rt` (what `is_terminal` asks: a console, or a pipe that is the window of a terminal) runs here in
 #    `std_windows/terminal/`, with a `kernel32` of the program's own too;
+#  * `io.rt` (the `SOCKET` that `as_raw_socket` gives) runs here in `std_windows/raw_sockets/`, over the types of `std::net`;
 #  * the programs of `std_windows/windows/` (which need a Windows machine to run) compile for Windows;
 #  * `#[link(..)]` for Windows accepts and refuses what `std_windows/link/` says;
 #  * the closed list of Windows functions that a program may import (`compiler/backend/windows`) is what the
@@ -458,6 +459,21 @@ status=0
 [[ $status == 0 ]] || { echo "terminal.exe exits with $status, the number of the check that failed"; cat terminal.out; exit 1; }
 grep -qx 'terminal: 15 checks passed' terminal.out || { echo "terminal.exe did not run 15 checks"; cat terminal.out; exit 1; }
 
+# So does `as_raw_socket`, over the types of `std::net`.
+rm -rf raw_sockets
+cp -r "$here/std_windows/raw_sockets" raw_sockets
+mkdir -p raw_sockets/os/windows/net
+for module in consts io net/descriptor; do
+    cp "$library/std/src/os/windows/$module.rt" "raw_sockets/os/windows/$module.rt"
+done
+app linux raw_sockets main.rt
+"$rattle" link --unproved --library-crates "$list" --crate-name app --output raw_sockets.exe app.linux "${objects[@]}"
+chmod +x raw_sockets.exe
+status=0
+./raw_sockets.exe > raw_sockets.out || status=$?
+[[ $status == 0 ]] || { echo "raw_sockets.exe exits with $status, the number of the check that failed"; cat raw_sockets.out; exit 1; }
+grep -qx 'raw_sockets: 15 checks passed' raw_sockets.out || { echo "raw_sockets.exe did not run 15 checks"; cat raw_sockets.out; exit 1; }
+
 # The conversions of the standard streams and the clock arithmetic (`streams/pure.rt`) are plain code, so they run
 # here too.
 rm -rf text
@@ -485,8 +501,8 @@ status=0
 [[ $status == 0 ]] || { echo "sleep.exe exits with $status, the number of the check that failed"; exit 1; }
 
 # The programs that run on a Windows machine (`std_windows/windows/`) compile for Windows.
-for program in args/argprint env/environment env/exitcode env/paths extensions net/calls net/inherit net/join net/names net/options net/tcp \
-    raw_sockets streams/stdin; do
+for program in args/argprint env/environment env/exitcode env/paths extensions net/calls net/inherit net/join net/names net/options \
+    net/raw_numbers net/tcp raw_sockets streams/stdin; do
     rm -rf program
     mkdir -p program
     cp "$here/std_windows/windows/$program.rt" program/app.rt
