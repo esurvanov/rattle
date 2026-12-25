@@ -9,6 +9,8 @@
 //! light); averaging colour that is not weighted by alpha would let the
 //! colour of transparent pixels bleed into the visible ones.
 
+use std::sync::LazyLock;
+
 use crate::Image;
 
 /// The filter's half width, in input pixels at scale 1.
@@ -25,10 +27,47 @@ fn to_linear_table() -> [f32; 256] {
 }
 
 /// Linear light, 0 to 1, as the nearest 8-bit sRGB value.
-fn to_srgb(linear: f32) -> u8 {
+pub(crate) fn exact_srgb(linear: f32) -> u8 {
     let l = linear.clamp(0.0, 1.0) as f64;
     let c = if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
     (c * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// `exact_srgb` without the power for each pixel: for each byte from 1 up, the
+/// least light that gives it.
+pub(crate) struct Srgb {
+    least: [f32; 256],
+    /// The byte of the light `i / STEPS`, for each `i`. The curve rises by less
+    /// than a byte in `1 / STEPS`, so a light up to the next one has this byte or
+    /// the one after.
+    first: Vec<u8>,
+}
+
+const STEPS: usize = 4096;
+
+/// Made once: it takes about as many powers as a picture of 64 by 64 pixels has samples.
+static SRGB: LazyLock<Srgb> = LazyLock::new(Srgb::new);
+
+impl Srgb {
+    pub(crate) fn new() -> Srgb {
+        let mut least = [0f32; 256];
+        for (byte, slot) in least.iter_mut().enumerate().skip(1) {
+            // Floats from 0 up are in the order of their bits.
+            let (mut below, mut from) = (0u32, 1f32.to_bits());
+            while from - below > 1 {
+                let middle = below + (from - below) / 2;
+                if exact_srgb(f32::from_bits(middle)) as usize >= byte { from = middle } else { below = middle }
+            }
+            *slot = f32::from_bits(from);
+        }
+        Srgb { least, first: (0..=STEPS).map(|i| exact_srgb(i as f32 / STEPS as f32)).collect() }
+    }
+
+    /// `exact_srgb(light)`, for a light from 0 to 1.
+    pub(crate) fn byte(&self, light: f32) -> u8 {
+        let first = self.first[(light * STEPS as f32) as usize];
+        if first < 255 && light >= self.least[first as usize + 1] { first + 1 } else { first }
+    }
 }
 
 fn sinc(x: f64) -> f64 {
@@ -97,55 +136,104 @@ pub fn resize(image: &Image, width: u32, height: u32) -> Option<Image> {
         let a = p[3] as f32 / 255.0;
         light.extend_from_slice(&[table[p[0] as usize] * a, table[p[1] as usize] * a, table[p[2] as usize] * a, a]);
     }
-    // Across first, to the new width, then down.
-    let across = taps(image.width(), width);
-    let nw = width as usize;
-    let mut wide = vec![0f32; nw * h * 4];
-    for y in 0..h {
-        let row = &light[y * w * 4..(y + 1) * w * 4];
-        for x in 0..nw {
-            let mut sum = [0f32; 4];
-            for (k, weight) in across.weights[x].iter().enumerate() {
-                let at = (across.first[x] + k) * 4;
-                for c in 0..4 {
-                    sum[c] += row[at + c] * weight;
-                }
-            }
-            wide[(y * nw + x) * 4..(y * nw + x) * 4 + 4].copy_from_slice(&sum);
-        }
-    }
-    let down = taps(image.height(), height);
-    let nh = height as usize;
-    let mut pixels = vec![0u8; nw * nh * 4];
-    for y in 0..nh {
-        for x in 0..nw {
-            let mut sum = [0f32; 4];
-            for (k, weight) in down.weights[y].iter().enumerate() {
-                let at = ((down.first[y] + k) * nw + x) * 4;
-                for c in 0..4 {
-                    sum[c] += wide[at + c] * weight;
-                }
-            }
-            // The filter's negative lobes can overshoot: alpha stays in 0..1
-            // and colour in 0..alpha.
-            let a = sum[3].clamp(0.0, 1.0);
-            let out = &mut pixels[(y * nw + x) * 4..(y * nw + x) * 4 + 4];
-            let alpha = (a * 255.0).round() as u8;
-            if alpha == 0 {
-                out.copy_from_slice(&[0, 0, 0, 0]);
-                continue;
-            }
-            for c in 0..3 {
-                out[c] = to_srgb(sum[c].clamp(0.0, a) / a);
-            }
-            out[3] = alpha;
-        }
+    let (across, down) = (taps(image.width(), width), taps(image.height(), height));
+    let (nw, nh) = (width as usize, height as usize);
+    let mut pixels = Vec::with_capacity(nw * nh * 4);
+    // Across first, to the new width, then down; but a picture that gets wider goes down first if that leaves less
+    // in between. The two sizes that can lie in between, multiplied, give the old size times the new one, so the
+    // smaller never has more pixels than the larger of the two pictures.
+    if nw <= w || nw as u64 * h as u64 <= w as u64 * nh as u64 {
+        let wide = pass_across(&light, w, &across, nw);
+        finish_down(&wide, nw, &down, &mut pixels);
+    } else {
+        let high = pass_down(&light, w, &down, nh);
+        finish_across(&high, w, &across, &mut pixels);
     }
     Image::new(width, height, pixels).map(|resized| resized.with_icc(image.icc().map(<[u8]>::to_vec)))
 }
 
-/// The height that keeps `image`'s shape at `width`: rounded, at least 1.
+/// Each row of `from` (`w` pixels of four floats) averaged along the row to `nw` pixels. The sum for a sample
+/// runs over the same pixels in the same order whichever way the picture is walked.
+fn pass_across(from: &[f32], w: usize, taps: &Taps, nw: usize) -> Vec<f32> {
+    let mut out = vec![0f32; from.len() / w * nw];
+    for (row, line) in from.chunks_exact(w * 4).zip(out.chunks_exact_mut(nw * 4)) {
+        across_row(row, taps, line);
+    }
+    out
+}
+
+/// One row of `pass_across`: `line` holds one sample of four floats for each of the `taps`.
+fn across_row(row: &[f32], taps: &Taps, line: &mut [f32]) {
+    for ((out, &first), weights) in line.chunks_exact_mut(4).zip(&taps.first).zip(&taps.weights) {
+        let mut sum = [0f32; 4];
+        for (p, weight) in row[first * 4..].chunks_exact(4).zip(weights) {
+            for c in 0..4 {
+                sum[c] += p[c] * weight;
+            }
+        }
+        out.copy_from_slice(&sum);
+    }
+}
+
+/// The columns of `from` (rows of `w` pixels) averaged down to `nh` rows, whole rows at a time in the order they
+/// lie in memory.
+fn pass_down(from: &[f32], w: usize, taps: &Taps, nh: usize) -> Vec<f32> {
+    let mut out = vec![0f32; nh * w * 4];
+    for (y, line) in out.chunks_exact_mut(w * 4).enumerate() {
+        down_row(from, w, taps, y, line);
+    }
+    out
+}
+
+/// Row `y` of `pass_down`, summed into `line`, which holds zeros or is overwritten.
+fn down_row(from: &[f32], w: usize, taps: &Taps, y: usize, line: &mut [f32]) {
+    line.fill(0.0);
+    for (row, weight) in from[taps.first[y] * w * 4..].chunks_exact(w * 4).zip(&taps.weights[y]) {
+        for (sum, value) in line.iter_mut().zip(row) {
+            *sum += value * weight;
+        }
+    }
+}
+
+/// The last pass, down, to bytes: one row of floats in between at a time.
+fn finish_down(from: &[f32], w: usize, taps: &Taps, pixels: &mut Vec<u8>) {
+    let srgb = &*SRGB;
+    let mut line = vec![0f32; w * 4];
+    for y in 0..taps.first.len() {
+        down_row(from, w, taps, y, &mut line);
+        pixels.extend(line.chunks_exact(4).flat_map(|sum| to_pixel(srgb, [sum[0], sum[1], sum[2], sum[3]])));
+    }
+}
+
+/// The last pass, across, to bytes: one row of floats in between at a time.
+fn finish_across(from: &[f32], w: usize, taps: &Taps, pixels: &mut Vec<u8>) {
+    let srgb = &*SRGB;
+    let mut line = vec![0f32; taps.first.len() * 4];
+    for row in from.chunks_exact(w * 4) {
+        across_row(row, taps, &mut line);
+        pixels.extend(line.chunks_exact(4).flat_map(|sum| to_pixel(srgb, [sum[0], sum[1], sum[2], sum[3]])));
+    }
+}
+
+/// Linear light, weighted by its alpha, as a pixel.
+fn to_pixel(srgb: &Srgb, sum: [f32; 4]) -> [u8; 4] {
+    // The filter's negative lobes can overshoot: alpha stays in 0..1
+    // and colour in 0..alpha.
+    let a = sum[3].clamp(0.0, 1.0);
+    let alpha = (a * 255.0).round() as u8;
+    if alpha == 0 {
+        return [0, 0, 0, 0];
+    }
+    let mut out = [0, 0, 0, alpha];
+    for c in 0..3 {
+        out[c] = srgb.byte(sum[c].clamp(0.0, a) / a);
+    }
+    out
+}
+
+/// The height that keeps `image`'s shape at `width`: rounded, at least 1. (Of a very
+/// narrow picture it can be more than [`resize`] takes.)
 pub fn height_for(image: &Image, width: u32) -> u32 {
     let h = (image.height() as u64 * width as u64 + image.width() as u64 / 2) / image.width() as u64;
-    h.max(1) as u32
+    h.clamp(1, u32::MAX as u64) as u32
 }

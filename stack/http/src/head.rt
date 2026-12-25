@@ -349,7 +349,7 @@ fn field_lines(text: &[u8], at: usize, most: usize, limit: usize, fields: &mut V
 #[never_panics]
 fn is_port_part(value: &[u8], at: usize) -> bool
     requires { at ≤ length value.now }
-    ensures { result ≡ true → hport (drop at value.now) ≡ true }
+    ensures { result ≡ hport (drop at value.now) }
 {
     if at == value.len() {
         return true;
@@ -363,7 +363,7 @@ fn is_port_part(value: &[u8], at: usize) -> bool
 /// `Host = uri-host [ ":" port ]` (RFC 9110 section 7.2), with the host as `Host.antt` has it.
 #[never_panics]
 fn is_host_value(value: &[u8]) -> bool
-    ensures { result ≡ true → hvalue value.now ≡ true }
+    ensures { result ≡ hvalue value.now }
 {
     if value.is_empty() {
         return true;
@@ -489,18 +489,21 @@ fn number_from(text: &[u8], at: usize, end: usize, acc: u64) -> Option<u64>
     ensures { (n : _) → result ≡ Some n → decimal_from acc (take (end - at) (drop at text.now)) ≡ n }
     ensures { (n : _) → result ≡ Some n → all_digits (take (end - at) (drop at text.now)) ≡ true }
 {
-    if at == end {
-        return Some(acc);
+    let mut i = at;
+    let mut n = acc;
+    while i < end {
+        let b = text[i];
+        if !is_digit(b) {
+            return None;
+        }
+        let d = (b - b'0') as u64;
+        if n > (18446744073709551615 - d) / 10 {
+            return None;
+        }
+        n = n * 10 + d;
+        i += 1;
     }
-    let b = text[at];
-    if !is_digit(b) {
-        return None;
-    }
-    let d = (b - b'0') as u64;
-    if acc > (18446744073709551615 - d) / 10 {
-        return None;
-    }
-    number_from(text, at + 1, end, acc * 10 + d)
+    Some(n)
 }
 
 /// The value of a field as a number: one digit or more, and it fits in 64 bits.

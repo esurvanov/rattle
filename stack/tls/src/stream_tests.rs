@@ -284,6 +284,78 @@ mod tests {
     }
 
     #[test]
+    fn what_came_before_a_failure_is_read_and_then_the_failure() {
+        let data: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+        let sent = data.clone();
+        let (address, server) = serve(move |mut peer| {
+            peer.handshake();
+            // The data and a record that is a fault, in one write.
+            assert_eq!(peer.conn.write(&sent).unwrap(), sent.len());
+            let mut out = peer.conn.output();
+            out.extend_from_slice(&[0x15, 3, 3, 0, 2, 2, 80]);
+            peer.tcp.write_all(&out).unwrap();
+            let _ = peer.tcp.read_to_end(&mut Vec::new());
+        });
+        let mut stream = connect(address).unwrap();
+        // All of it waits in the socket, so that one read takes the data and the fault.
+        let mut waiting = vec![0u8; 16 * 1024];
+        // (a server that failed has closed the socket, and fewer bytes than these then wait for ever)
+        let until = Instant::now() + Duration::from_secs(10);
+        while stream.get_ref().peek(&mut waiting).unwrap() < data.len() + 7 {
+            assert!(Instant::now() < until, "the server's data and its fault never arrived");
+            thread::yield_now();
+        }
+        let mut got = Vec::new();
+        let mut buf = [0u8; 300];
+        while got.len() < data.len() {
+            let n = stream.read(&mut buf).unwrap_or_else(|e| panic!("after {} bytes: {e}", got.len()));
+            got.extend_from_slice(&buf[..n]);
+            assert_eq!(stream.error(), None, "no call has given an error yet");
+        }
+        assert_eq!(got, data);
+        for _ in 0..2 {
+            assert_eq!(stream.read(&mut buf).unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert!(matches!(stream.error(), Some(Error::Failed(_))));
+        }
+        drop(stream);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_drop_right_after_the_data_still_sends_the_alert_of_the_failure_behind_it() {
+        let data: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+        let sent = data.clone();
+        let (address, server) = serve(move |mut peer| {
+            peer.handshake();
+            assert_eq!(peer.conn.write(&sent).unwrap(), sent.len());
+            let mut out = peer.conn.output();
+            out.extend_from_slice(&[0x15, 3, 3, 0, 2, 2, 80]);
+            peer.tcp.write_all(&out).unwrap();
+            while matches!(peer.step(), Ok(n) if n > 0) {}
+            peer.failed
+        });
+        // A read queue that the data fills, so that the fault behind it waits until a `read` has made room.
+        let mut config = harness::config(pinned());
+        config.limits.read_queue = 1000;
+        let tcp = TcpStream::connect(address).unwrap();
+        let mut stream = TlsStream::connect_with(tcp, Arc::new(config), Box::new(Scripted::new(90)), soon(20)).unwrap();
+        let mut waiting = vec![0u8; 16 * 1024];
+        // (a limit: after a connection that failed, the socket has less than that for ever)
+        let limit = Instant::now() + Duration::from_secs(20);
+        while stream.get_ref().peek(&mut waiting).unwrap() < data.len() + 7 {
+            assert!(Instant::now() < limit, "the data did not come");
+            thread::yield_now();
+        }
+        // All that was sent, and not one call more.
+        let mut got = vec![0u8; data.len()];
+        stream.read_exact(&mut got).unwrap();
+        assert_eq!(got, data);
+        drop(stream);
+        let failed = server.join().unwrap().expect("the server heard no alert");
+        assert!(failed.from_peer, "{failed:?}");
+    }
+
+    #[test]
     fn a_connect_to_a_server_that_says_nothing_ends_at_the_deadline() {
         // The server takes the connection and says nothing, for longer than the deadline and shorter than a hang.
         let (address, server) = serve(|peer| {
@@ -332,7 +404,8 @@ mod tests {
             peer.handshake();
             // Not reading until the client has given up: its writes fill the buffers and wait.
             let _ = wait.recv_timeout(Duration::from_secs(10));
-            peer.read_all_until_close()
+            let (got, closed) = peer.read_all_until_close();
+            (got, closed, peer.failed.is_none())
         });
         let mut stream = connect(address).unwrap();
         let started = Instant::now();
@@ -366,15 +439,117 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
         drop(gave_up);
         assert!(matches!(stuck.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock), "{stuck}");
-        // The bytes accepted are all of them that the server may get: flush the rest, then close.
         stream.set_deadline(soon(60));
+        let expected: Vec<u8> = pattern.iter().cycle().take(accepted).copied().collect();
+        if cfg!(windows) {
+            // The socket cannot be written to any more: the server gets a beginning of the data, cut, and no record
+            // twice.
+            assert_eq!(stream.flush().unwrap_err().kind(), io::ErrorKind::TimedOut);
+            assert_eq!(stream.write(b"x").unwrap_err().kind(), io::ErrorKind::TimedOut);
+            assert_eq!(stream.close().unwrap_err().kind(), io::ErrorKind::TimedOut);
+            drop(stream);
+            let (got, closed, records_good) = server.join().unwrap();
+            assert!(records_good, "the server got a record that does not check out");
+            assert!(!closed);
+            assert!(expected.starts_with(&got), "the bytes that arrived are not a beginning of those accepted");
+            return;
+        }
+        // The bytes accepted are all of them that the server may get: flush the rest, then close.
         stream.flush().unwrap();
         stream.close().unwrap();
-        let (got, closed) = server.join().unwrap();
+        let (got, closed, _) = server.join().unwrap();
         assert!(closed);
         assert_eq!(got.len(), accepted);
-        let expected: Vec<u8> = pattern.iter().cycle().take(accepted).copied().collect();
         assert!(got == expected, "the bytes that arrived are not the bytes that were accepted");
+    }
+
+    /// A socket of the Windows kind: armed, one write sends all of its bytes and still says that it timed out.
+    struct LateSend {
+        tcp: TcpStream,
+        armed: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Read for LateSend {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.tcp.read(buf)
+        }
+    }
+
+    impl Write for LateSend {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                self.tcp.write_all(buf)?;
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.tcp.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.tcp.flush()
+        }
+    }
+
+    impl crate::stream::Timeouts for LateSend {
+        fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+            self.tcp.set_read_timeout(timeout)
+        }
+        fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+            self.tcp.set_write_timeout(timeout)
+        }
+    }
+
+    #[test]
+    fn nothing_is_sent_again_after_a_timeout_that_ends_the_writing() {
+        let (address, server) = serve(|mut peer| {
+            peer.handshake();
+            let (got, closed) = peer.read_all_until_close();
+            (got, closed, peer.failed.is_none())
+        });
+        let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let tcp = LateSend { tcp: TcpStream::connect(address).unwrap(), armed: armed.clone() };
+        let mut stream = TlsStream::connect_with(tcp, client_config(), Box::new(Scripted::new(90)), soon(20)).unwrap();
+        stream.timeout_ends_writing = true;
+        armed.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(stream.write(b"first").unwrap(), 5);
+        assert_eq!(stream.flush().unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(stream.write(b"second").unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(stream.close().unwrap_err().kind(), io::ErrorKind::TimedOut);
+        drop(stream);
+        let (got, closed, records_good) = server.join().unwrap();
+        assert!(records_good, "the server got a record twice");
+        assert!(!closed);
+        assert_eq!(got, b"first");
+    }
+
+    #[test]
+    fn data_that_is_here_is_read_although_a_write_hangs() {
+        let data: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+        let sent = data.clone();
+        let (done, wait) = mpsc::channel::<()>();
+        let (address, server) = serve(move |mut peer| {
+            peer.handshake();
+            peer.write(&sent);
+            // It reads nothing more, so the client's writes fill the buffers and wait.
+            let _ = wait.recv_timeout(Duration::from_secs(30));
+        });
+        let mut stream = connect(address).unwrap();
+        // The 5,000 bytes are one record: after the first small read the connection holds the rest.
+        let mut buf = [0u8; 300];
+        let n = stream.read(&mut buf).unwrap();
+        let mut got = buf[..n].to_vec();
+        stream.set_deadline(Some(Instant::now() + Duration::from_millis(300)));
+        let block = vec![7u8; 1 << 20];
+        let stuck = (0..256).find_map(|_| stream.write_all(&block).err()).expect("the writes never waited");
+        assert!(matches!(stuck.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock), "{stuck}");
+        while got.len() < data.len() {
+            let n = stream.read(&mut buf).unwrap_or_else(|e| panic!("after {} bytes: {e}", got.len()));
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(got, data);
+        // Only a read that needs the socket meets the write that hangs.
+        assert!(matches!(stream.read(&mut buf).unwrap_err().kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock));
+        drop(done);
+        server.join().unwrap();
     }
 
     #[test]

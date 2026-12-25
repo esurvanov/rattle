@@ -13,7 +13,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
-use crate::executor::{current, with_current};
+use crate::executor::{current, with_current, yield_now};
 use crate::reactor::{Interest, Raw};
 
 #[cfg(unix)]
@@ -52,7 +52,7 @@ impl Future for Ready {
 impl Ready {
     fn forget(&mut self) {
         if let Some(key) = self.key.take() {
-            with_current(|core| core.reactor.borrow_mut().forget(key));
+            with_current(|core| core.reactor.borrow_mut().forget(self.fd, key));
         }
     }
 }
@@ -64,7 +64,15 @@ impl Drop for Ready {
 }
 
 /// Runs `op` until it does not block, waiting for `interest` between tries.
+/// With a socket that is always ready, `op` never blocks and the task would
+/// never wait: after some operations it lets the timers and the other tasks go
+/// on, before `op`, so that a `timeout` which ends it there loses no bytes.
 async fn retry<T>(fd: Raw, interest: Interest, mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut may_operate = true;
+    with_current(|core| may_operate = core.may_operate());
+    if !may_operate {
+        yield_now().await;
+    }
     loop {
         match op() {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -188,6 +196,11 @@ impl TcpStream {
 
     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
         self.inner.peer_addr()
+    }
+
+    /// As `set_nodelay` of `std`.
+    pub fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
+        self.inner.set_nodelay(nodelay)
     }
 
     /// Reads what has arrived, waiting until something has; `Ok(0)` at

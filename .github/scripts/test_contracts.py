@@ -112,6 +112,7 @@ class FakeSource:
 
     def __init__(self, base, head):
         self.base, self.head = base, head
+        self.links = []
 
     def changed(self, base, head):
         out = []
@@ -304,6 +305,29 @@ class Reading(unittest.TestCase):
         row = [r for r in rows if r.subject == "max"][0]
         self.assertTrue(any(h.endswith(" within") for h in row.cited), row.cited)
         self.assertTrue(any(h.endswith(" seal") for h in row.cited), row.cited)
+
+    def test_an_allowed_axiom_with_another_statement_is_a_new_axiom(self):
+        # BUILD.bazel allows an axiom by its name, so only this row shows that it now says something else
+        proof = "stack/x/proofs/Trust.antt"
+        base = {**BASE, proof: "axiom trust : max ≡ 100\n"}
+        rows = run({**base, proof: "axiom trust : max ≡ 7\n"}, base)
+        self.assertEqual(kinds(rows), [(c.WEAKER, "axiom changed")])
+        rows = run({**base, proof: "-- why\naxiom  trust  :  max ≡ 100\n"}, base)
+        self.assertEqual(kinds(rows), [])
+
+    def test_an_axiom_named_as_one_of_another_crate_is_added(self):
+        here, there = "stack/x/proofs/Trust.antt", "stack/y/proofs/Trust.antt"
+        base = {**BASE, there: "axiom trust : max ≡ 100\n"}
+        # the other file has to change too: only changed files are read
+        rows = run({**base, there: "-- why\n" + base[there], here: base[there]}, base)
+        self.assertEqual(kinds(rows), [(c.WEAKER, "axiom added")])
+
+    def test_a_moved_axiom_shows_nothing_unless_it_says_something_else(self):
+        here, there = "stack/x/proofs/Trust.antt", "stack/y/proofs/Trust.antt"
+        base = {**BASE, there: "axiom trust : max ≡ 100\n"}
+        self.assertEqual(kinds(run({**BASE, here: base[there]}, base)), [])
+        rows = run({**BASE, here: "axiom trust : max ≡ 7\n"}, base)
+        self.assertIn((c.WEAKER, "axiom added"), kinds(rows))
 
     def test_a_spec_nobody_cites_is_a_note(self):
         base = dict(BASE)
@@ -680,7 +704,194 @@ class WithGit(unittest.TestCase):
             self.skipTest("no symbolic links here")
         git(repo, "add", "-A")
         git(repo, "commit", "-q", "-m", "link")
-        self.assertEqual(c.analyze(c.Source(repo), "HEAD~1", "HEAD"), [])
+        rows = c.analyze(c.Source(repo), "HEAD~1", "HEAD")
+        self.assertEqual([(r.tier, r.kind, r.path, r.before, r.after) for r in rows],
+                         [(c.UNKNOWN, "a link was added, changed or removed", "stack/x/src/link.rt", "", "")])
+
+    def test_a_file_that_becomes_a_link_is_not_passed_over(self):
+        repo = self.make(edit())
+        path = os.path.join(repo, *LIBP.split("/"))
+        os.unlink(path)
+        try:
+            os.symlink("other.rt", path)
+        except (OSError, NotImplementedError):
+            self.skipTest("no symbolic links here")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "link")
+        rows = c.analyze(c.Source(repo), "HEAD~1", "HEAD")
+        self.assertTrue(any(r.risky and r.path == LIBP for r in rows))
+
+
+class EveryPromise(unittest.TestCase):
+    """What a function, a type or a file promises in another form than `requires`, `ensures` and `always`."""
+
+    def risky(self, old, new, path=LIBP):
+        rows = run({path: new}, {path: old})
+        return [(r.kind, r.subject) for r in rows if r.risky]
+
+    def test_a_ghost_with_parameters_does_not_close_the_scopes_around_it(self):
+        old = "mod m { struct A { x: u8, ghost inv<T>: { p } } struct C { ghost z: { q } } }"
+        self.assertEqual(self.risky(old, old), [])
+        rows = run({LIBP: "mod m { struct A { x: u8 } struct C { ghost z: { q } } }"}, {LIBP: old})
+        self.assertEqual([r for r in rows if r.subject == "z"], [])
+
+    def test_a_ghost_with_a_plain_value_is_compared_as_a_note(self):
+        rows = run({LIBP: "trait T { ghost i = q; }"}, {LIBP: "trait T { ghost i = p; }"})
+        self.assertEqual([r.kind for r in rows if r.subject == "i"], ["ghost changed"])
+
+    def test_a_weakening_in_each_form_is_risky(self):
+        long = " × ".join("a%d" % i for i in range(400))
+        for old, new in (
+                ("fn f() panics_only_if { x } ensures { y } {}", "fn f() panics_only_if { x } {}"),
+                ("fn f() total_if { x } ensures { y } {}", "fn f() total_if { x } {}"),
+                ("fn f() panics_only_if { x ≡ 1 } {}", "fn f() panics_only_if { ⊤ } {}"),
+                ("fn f() panics_only_if { x } {}", "fn f() {}"),
+                ("fn f() spec { λ run. x run } {}", "fn f() spec { λ run. y run } {}"),
+                ("async fn f() canceled { x } {}", "async fn f() {}"),
+                ("fn f(a: A<{ N }>) ensures { y } {}", "fn f(a: A<{ N }>) {}"),
+                ("#![total]\nfn f() {}", "fn f() {}"),
+                ("mod m {\n#![total]\nfn f() {}\n}", "mod m {\nfn f() {}\n}"),
+                ("#![never_panics]\nghost { use x };\nfn f() {}", "ghost { use x };\nfn f() {}"),
+                ("#[total] fn f() {}", "fn f() {}"),
+                ("fn f() {}", "#[unconfined] fn f() {}"),
+                ("struct S { a: u8, ghost invariant: { a < 5 } }", "struct S { a: u8, ghost invariant: { ⊤ } }"),
+                ("struct S { a: u8, ghost invariant: { a < 5 } }", "struct S { a: u8 }"),
+                ("trait T { ghost source: { Source Self } = { a }; }", "trait T { ghost source: { Source Self } = { b }; }"),
+                ("trait T { ghost source: { Source Self } = { a }; }", "trait T { ghost source: { Source Self }; }"),
+                ("impl T for S { ghost source: { X } = { a }; }", "impl T for S { ghost source: { X } = { b }; }"),
+                ("struct S { ghost inv<T>: { a } }", "struct S { ghost inv<T>: { b } }"),
+                ("struct S { ghost inv<F: Fn() -> u8>: { a } }", "struct S { ghost inv<F: Fn() -> u8>: { b } }"),
+                ("trait T { ghost s: { X } = a; }", "trait T { ghost s: { X } = b; }"),
+                ("fn f() ensures { %s } {}" % long, "fn f() ensures { %s } {}" % long[:-9])):
+            with self.subTest(old[:60]):
+                self.assertTrue(self.risky(old, new))
+
+    def test_a_mark_or_a_ghost_does_not_leave_with_its_file(self):
+        here, there = "stack/x/src/m1.rt", "stack/x/src/m2.rt"
+        for old, new, why in (
+                ({here: "#![total]\nfn f() {}\n"}, {there: "fn f() {}\n"}, "renamed, mark dropped"),
+                ({here: "#![total]\nfn f() {}\n"}, {}, "deleted"),
+                ({here: "struct S { a: u8, ghost inv: { a < 5 } }\n"}, {there: "struct S { a: u8 }\n"}, "renamed, ghost dropped"),
+                ({here: "struct S { a: u8, ghost inv: { a < 5 } }\n"}, {}, "ghost deleted"),
+                ({here: "struct S { a: u8, ghost inv: { a < 5 } }\n"}, {there: "struct S { a: u8, ghost inv: { true } }\n"}, "moved and changed")):
+            with self.subTest(why):
+                self.assertTrue([r for r in run({**BASE, **new}, {**BASE, **old}) if r.risky])
+
+    def test_a_file_that_only_moves_says_nothing(self):
+        here, there = "stack/x/src/m1.rt", "stack/x/src/m2.rt"
+        for text in ("#![total]\nfn f() {}\n", "struct S { a: u8, ghost inv: { a < 5 } }\n"):
+            with self.subTest(text[:20]):
+                self.assertEqual([r for r in run({**BASE, there: text}, {**BASE, here: text}) if r.risky], [])
+
+    def test_a_clause_under_another_name_is_a_row(self):
+        for old, new in (("fn f() spec defaults { x }", "fn f() spec rows { x }"),
+                         ("async fn f() canceled a { x }", "async fn f() canceled b { x }")):
+            with self.subTest(old):
+                self.assertTrue(self.risky(old + " {}", new + " {}"))
+
+    def test_what_the_compiler_itself_reads_needs_no_citation(self):
+        path = "stack/x/specs/Allows.antt"
+        text = "abbrev pub allowances : List\nallowances = [ (\"a\", %s) ]\n"
+        self.assertTrue(self.risky(text % "no_more", text % "everything", path))
+
+    def test_the_words_of_clauses_in_other_places_say_nothing(self):
+        for old, new in (
+                ("fn f(spec: &S, always: u8) -> spec::A { spec }", "fn f(spec: &S, always: u8) -> spec::B { spec }"),
+                ("#![total]\nfn f() { 1 }", "#![total]\nfn f() { 2 }"),
+                ("struct S { a: u8, ghost invariant: { a < 5 } }", "struct S { b: u8, ghost invariant: { a < 5 } }")):
+            with self.subTest(old[:60]):
+                self.assertEqual(self.risky(old, new), [])
+
+
+class SpecItems(unittest.TestCase):
+    """A changed line of a spec belongs to the definition that it is part of: under another name nothing cites it."""
+
+    def of(self, text, name):
+        items = c.parse_antt(text)
+        self.assertIn(name, items)
+        return items[name][1]
+
+    def test_an_unfolding_line_starts_no_definition(self):
+        self.assertIn("10", self.of("pub Fine : ℕ → Type 0\nunfolding helper\nFine n = n < 10\n", "Fine"))
+
+    def test_a_definition_with_no_keyword_is_an_item(self):
+        for text in ("pub helper : ℕ\nhelper = 1\n\nunfolding helper\nFine : ℕ → Type 0\nFine n = n < 10\n",
+                     "pub helper : ℕ\nhelper = 1\nFine {ℓ} : Type ℓ\nFine = 10\n",
+                     "pub helper : ℕ\nhelper = 1\nmutual\n  Fine : ℕ → Type 0\n  Fine n = n < 10\n"):
+            with self.subTest(text=text):
+                self.assertIn("Fine", c.parse_antt(text))
+                self.assertIn("10", self.of(text, "Fine"))
+                self.assertNotIn("10", self.of(text, "helper"))
+
+    def test_no_line_before_the_first_definition_is_lost(self):
+        items = c.parse_antt("unfolding helper\nFine (n : ℕ) : Type 0\nFine n = n < 10\n")
+        self.assertIn("10", [t for _, toks, _ in items.values() for t in toks])
+
+    def test_a_marked_mutual_block_is_a_block_too(self):
+        for marks in ("abbrev", "unfoldable", "unfoldable abbrev"):
+            with self.subTest(marks):
+                text = "%s mutual\n  even : ℕ → Bool\n  even n = true\n  odd : ℕ → Bool\n  odd n = false\n" % marks
+                items = c.parse_antt(text)
+                self.assertEqual(list(items), ["even", "odd"])
+                for name in items:  # a mark that the block loses is a change of each of them
+                    self.assertEqual(list(items[name][1][: len(marks.split()) + 1]), marks.split() + ["mutual"])
+
+    def test_the_lines_of_a_mutual_block_are_its_definitions_not_the_one_before(self):
+        text = "helper : ℕ\nhelper = 1\nmutual\n  unfolding f\n  even : ℕ\n  even = 2\n  odd : ℕ\n  odd = 3\n"
+        self.assertEqual(self.of(text, "helper"), ("helper", ":", "ℕ", "helper", "=", "1"))
+        for name in ("even", "odd"):
+            self.assertIn("mutual unfolding f", " ".join(self.of(text, name)))
+
+    def test_no_line_of_a_block_without_a_known_definition_is_lost(self):
+        block = "abbrev mutual\n  f (n : ℕ) : ℕ\n  f n = 10\n"
+        for text in (block, block + "helper : ℕ\nhelper = 1\n"):
+            items = c.parse_antt(text)
+            self.assertIn("mutual", items)
+            self.assertIn("10", items["mutual"][1])
+            self.assertEqual(items["mutual"][2], 1)
+        self.assertIn("10", self.of("helper : ℕ\nhelper = 1\n" + block, "helper"))
+
+    def test_level_names_written_in_several_words(self):
+        for levels in ("{α β}", "{α (β ≥ 1)}"):
+            with self.subTest(levels):
+                text = "helper : ℕ\nhelper = 1\nFine %s : Type α\nFine = 10\n" % levels
+                self.assertNotIn("10", self.of(text, "helper"))
+                self.assertIn("10", self.of(text, "Fine"))
+
+    def test_the_definitions_under_a_mod_header_of_several_lines(self):
+        items = c.parse_antt("mod _ (a : A)\n    (b : B) where\n  Fine : ℕ\n  Fine = 10\n")
+        self.assertIn("_::Fine", items)
+        self.assertIn("10", items["_::Fine"][1])
+        self.assertIn("B)", items["_"][1])
+
+    def test_a_pattern_needs_no_pub(self):
+        self.assertIn("10", self.of("helper : ℕ\nhelper = 1\npattern abbrev Fine : ℕ\nFine = 10\n", "Fine"))
+
+    def test_a_set_of_lemmas_is_an_item_of_its_name(self):
+        for head in ("ruleset", "pub ruleset", "pub instances"):
+            with self.subTest(head):
+                self.assertIn("(10)", self.of("helper : ℕ\nhelper = 1\n%s Fine = (10)\n" % head, "Fine"))
+
+    def test_a_definition_named_like_a_mark(self):
+        for name in ("instance", "private", "irreducible"):
+            with self.subTest(name):
+                self.assertIn(name, c.parse_antt("abbrev %s : ℕ\n" % name))
+
+
+class OtherClauses(unittest.TestCase):
+    """A `ghost` or `for` clause does not end the list of a function's clauses."""
+
+    def kinds(self, between):
+        text = "fn f(x: u64) -> u64\n    requires { x ≡ 0 }\n    %s\n    ensures { result ≡ x }\n{ x }\n" % between
+        return [clause[0] for clause in c.parse_rt(text).fns["f"].clauses]
+
+    def test_the_clauses_after_a_ghost_or_a_for_clause_are_read(self):
+        self.assertEqual(self.kinds("ghost n: { ℕ }"), ["requires", "ghost", "ensures"])
+        self.assertEqual(self.kinds('for "rax" { r }'), ["requires", "for", "ensures"])
+
+    def test_a_ghost_clause_first_in_the_list(self):
+        fn = c.parse_rt("fn f()\n    ghost n: { ℕ }\n    ensures { a }\n{ }\n").fns["f"]
+        self.assertEqual([clause[0] for clause in fn.clauses], ["ghost", "ensures"])
 
 
 if __name__ == "__main__":

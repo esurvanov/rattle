@@ -73,10 +73,11 @@ A ping is answered with a pong of the same payload while the state is `Open`. A 
 ## Over a socket
 
 ```rust
-use ws::{blocking::Socket, connection::Connection, decode::{Limits, Message}, handshake::accept};
+use ws::{blocking::Socket, connection::Connection, decode::{Limits, Message}, handshake::{accept, Refusal}};
 
-// In a server handler: answer the handshake and take the socket.
+// In a server handler: check the origin, answer the handshake and take the socket.
 match accept(call.request, &[]) {
+    Ok(handshake) if !handshake.origin_is_one_of(&["https://app.example.com"]) => Refusal::Forbidden.response(),
     Ok(handshake) => handshake.response().switching(|stream, early| {
         let mut socket = Socket::new(stream, Connection::server(Limits::new(1 << 20)), early);
         while let Ok(Some(Message::Text(text))) = socket.recv() {
@@ -87,7 +88,7 @@ match accept(call.request, &[]) {
 }
 ```
 
-`recv` gives data messages in order and answers what is owed on the way: a pong for each ping, the close that ends the handshake. It gives `None` once the peer's close is answered. A fault of the peer sends its close frame once and is an `InvalidData` error; a stream that ends before a close is `UnexpectedEof`. `close` sends ours and reads until the peer's, dropping messages that come in between (section 7.1.2). Timeouts are the stream's own: set them on `get_ref()`. The stream that `switching` hands over is a `Box<dyn http::response::Wire>`, so the same code serves `ws://` and, with the `https` crate, `wss://`.
+`recv` gives data messages in order and answers what is owed on the way: a pong for each ping, the close that ends the handshake. It gives `None` once the peer's close is answered. A fault of the peer sends its close frame once and is an `InvalidData` error; a stream that ends before a close is `UnexpectedEof`. `close` sends ours and reads until the peer's, dropping messages that come in between (section 7.1.2). Timeouts are the stream's own: set them on `get_ref()`. After a write that failed, every later send is an error. The stream that `switching` hands over is a `Box<dyn http::response::Wire>`, so the same code serves `ws://` and, with the `https` crate, `wss://`.
 
 ## `permessage-deflate`
 
