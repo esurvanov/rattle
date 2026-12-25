@@ -24,10 +24,29 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TOP = "compiler/cli/bootstrap"  # the crate that stage 1 builds
-# A change here can change what is refused anywhere, so every crate is translated.
-EVERYWHERE = re.compile(r"^rattle/(reference/(?!.*\.md$)|bootstrap/(skipped|mounts/)|compiler/(syntax|body)/specs/)")
+# A change here can change what is refused anywhere, so every crate is translated. It is the reference itself, what
+# its antt projects mount or link to, and the lists and steps that the build runs it with.
+EVERYWHERE = re.compile(
+    r"^(?!.*\.md$)(rattle/(reference/|bootstrap/(skipped$|modules\.sh$|mounts/|backend/)|library/core/specs/|"
+    r"logic/(semantics|guarantees/typecheck|triples)/|"
+    r"compiler/(lemmas/|(base|body|limits|syntax|backend/x86/assembler)/specs/))|antt/lib/)")
+# A change of the check, or of what writes the generated crates: these crates are translated, so that the check, the
+# generator and the manifest's writer run.
+CHECK_ITSELF = re.compile(
+    r"^(tools/ci/source_check\.py|\.github/workflows/source-build\.yml|rattle/bootstrap/steps\.sh|"
+    r"rattle/bazel/(BUILD\.bazel|hash_(sources|library)\.sh)|"
+    r"rattle/compiler/(cli/source-hash|proving/logic-hashes)/quote\.sh)$")
+# The crates that steps.sh writes under build/ and that the build translates, with the files that only they are made of.
+GENERATED = {
+    "compiler/backend/abi/tables/listings:table_listings":
+        re.compile(r"^rattle/compiler/backend/abi/tables/(listings/line\.rt$|(assembly|model|runtime)/.*\.antt$)"),
+    "compiler/cli/source-hash:compiler_source": re.compile(r"^rattle/compiler/cli/source-hash/quote\.sh$"),
+}
+# Where a link may stand for a file of somewhere else, mostly of third_party/.
+LINKED = ("rattle/bootstrap", "rattle/compiler", "rattle/library", "rattle/logic", "rattle/reference", "antt/lib")
 LIMITS = ("Not checked: a function whose body is refused and that the program needs (only the backend finds it), "
-          "crates that use a changed crate without being changed, the backend, and stages 2 to 5.")
+          "crates that use a changed crate without being changed, a change of AnTT outside antt/lib (its elaborator, "
+          "say), the backend, and stages 2 to 5.")
 REFUSED = re.compile(r"^error: skipped lacks (\S+?): (.*)$", re.M)
 # What to do about a refusal, by the reason that the reference gives. The reason is its own; this is only advice.
 ADVICE = (
@@ -59,19 +78,40 @@ def name(label):
     return re.split(r"[/:]", label)[-1]
 
 
-def sources(label, root=ROOT):
-    """A crate's files, as the repository names them. A link stands for its target too."""
-    folder = root / "rattle" / label.split(":")[0]
-    found = {folder / "BUILD.bazel", *folder.glob("src/**/*.rt")}
-    return {p.relative_to(root).as_posix() for f in found for p in (f, f.resolve()) if p.is_relative_to(root)}
+def with_links(changed, root=ROOT):
+    """`changed`, and the names that links give to these files. The target may be gone."""
+    found, root = set(changed), Path(os.path.realpath(root))
+    for top in LINKED:
+        for folder, folders, files in os.walk(root / top):
+            for entry in (*folders, *files):
+                link = Path(folder, entry)
+                if not link.is_symlink():
+                    continue
+                # Not only this link: rattle/third_party is one too, and most targets are reached through it.
+                target = Path(os.path.realpath(link))
+                if not target.is_relative_to(root):
+                    continue
+                target, name_of_link = target.relative_to(root).as_posix(), link.relative_to(root).as_posix()
+                found.update(name_of_link + path[len(target):] for path in changed
+                             if path == target or path.startswith(target + "/"))
+    return found
 
 
-def affected(changed, labels, files):
-    """The labels, of `labels`, that have to be translated. `files(label)` are a crate's paths."""
+def reads(label, path):
+    """Whether this crate is made of this file. It goes by the name alone, so a deleted file still counts."""
+    folder = "rattle/" + label.split(":")[0]
+    return (path == folder + "/BUILD.bazel" or path.startswith(folder + "/src/") and path.endswith(".rt")
+            or label in GENERATED and bool(GENERATED[label].match(path)))
+
+
+def affected(changed, labels, root=ROOT):
+    """The labels, of `labels`, that have to be translated."""
+    changed = with_links(changed, root)
     if any(EVERYWHERE.match(path) for path in changed):
         return list(labels)
-    changed = set(changed)
-    return [label for label in labels if files(label) & changed]
+    itself = any(CHECK_ITSELF.match(path) for path in changed)
+    return [label for label in labels
+            if itself and label in GENERATED or any(reads(label, path) for path in changed)]
 
 
 def changed_since(base, root=ROOT):
@@ -203,7 +243,7 @@ def main(argv):
         if len(labels) != len(asked):
             parser.error(f"not crates of {TOP}: {args.crates}")
     else:
-        labels = affected(changed_since(args.base), order, sources)
+        labels = affected(changed_since(args.base), order)
     print("crates to translate: " + (" ".join(map(name, labels)) or "none"), flush=True)
     if args.list:
         if os.environ.get("GITHUB_OUTPUT"):

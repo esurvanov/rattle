@@ -4,7 +4,8 @@
 #
 # This runs the first part of that build, parsing to MIR, on the crates that a pull request touches
 # (tools/ci/source_check.py, `stage0.sh --check`). It reaches neither the backend nor stages 2 to 5.
-# A run by hand translates every crate.
+# Of AnTT, only a change of its library (antt/lib) starts it: the front end loads that. A change of the elaborator
+# does not, since that would start a long run on many pull requests. A run by hand translates every crate.
 name: source-build
 
 on:
@@ -12,6 +13,7 @@ on:
     paths:
       - rattle/**
       - third_party/**
+      - antt/lib/**
       - tools/ci/source_check.py
       - .github/workflows/source-build.yml
   workflow_dispatch:

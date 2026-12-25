@@ -1572,14 +1572,34 @@ CONTROLS = [
     (CI + "source_check.py", "if status == 0 and not found:", "if status == 0:",
      "test_source_check", "test_a_refusal_is_red_even_if_the_script_ended_well"),
     (CI + "source_check.py", "    if any(EVERYWHERE.match(path) for path in changed):", "    if False:",
-     "test_source_check", "test_a_change_of_the_front_end_selects_every_crate"),
+     "test_source_check", ("test_a_change_of_the_front_end_selects_every_crate",
+                           "test_a_change_of_what_the_front_end_mounts_selects_every_crate",
+                           "test_a_link_stands_for_its_target")),
+    # the reference's mounts and links, a deleted module, the generated listings and the check's own files
+    (CI + "source_check.py", 'r"logic/(semantics|guarantees/typecheck|triples)/|"', 'r""',
+     "test_source_check", ("test_a_change_of_what_the_front_end_mounts_selects_every_crate",
+                           "test_every_mount_and_link_of_the_front_end_is_covered")),
+    (CI + "source_check.py", 'path.startswith(folder + "/src/") and path.endswith(".rt")',
+     'path.startswith(folder + "/src/") and path.endswith("lib.rt")',
+     "test_source_check", ("test_a_deleted_module_selects_its_crate", "test_a_link_stands_for_its_target")),
+    (CI + "source_check.py", "listings/line\\.rt$|", "",
+     "test_source_check", "test_the_listing_header_selects_the_generated_crate"),
+    (CI + "source_check.py", "if itself and label in GENERATED or ", "if ",
+     "test_source_check", "test_a_change_of_the_check_or_of_the_generator_selects_the_generated_crates"),
+    (CI + "source_check.py", "    changed = with_links(changed, root)\n", "    changed = set(changed)\n",
+     "test_source_check", "test_a_link_stands_for_its_target"),
+    (CI + "source_check.py", "target = Path(os.path.realpath(link))",
+     "target = Path(os.path.normpath(link.parent / os.readlink(link)))",
+     "test_source_check", "test_a_link_stands_for_its_target"),
+    (".github/workflows/source-build.yml", "      - antt/lib/**\n", "",
+     "test_source_check", "test_the_workflow_starts_for_what_selects_a_crate"),
     ("rattle/reference/stage0/stage0.sh", """  grep -q " $name\\$" batches || {""", """  true || {""",
      "test_source_check", "test_a_crate_with_nothing_to_translate_stops_the_check"),
     ("rattle/reference/stage0/stage0.sh", '{ echo "$refused" >&2; exit 1; }', '{ echo "$refused" >&2; }',
      "test_source_check", "test_the_check_fails_on_an_unlisted_refusal"),
 ]
 
-COPY = [CI.rstrip("/"), "rattle/reference/stage0/stage0.sh", "tools/fuzz", "rattle/bootstrap.sh", "rattle/bootstrap/steps.sh", "tools/proofs", ".github/workflows", ".github/actions", ".github/scripts", "tools/check.py", "stack/test.sh", "stack/controls.py", "antt/devloop.sh", "stack/cargo-rattle", "tools/packages", ".github/rulesets", "rattle/tests/packages", "rattle/bazel/crates.bzl", "rattle/bazel/step_cache.sh", "rattle/bazel/step_cache_test.sh", "rattle/bazel/test_step_cache.py", "rattle/tests/windows/build"] + ["rattle/library/%s/BUILD.bazel" % crate for crate in ("core", "os", "access", "global", "alloc", "heap", "std")]
+COPY = [CI.rstrip("/"), "rattle/reference/stage0/stage0.sh", "rattle/reference/antt-project.json", "rattle/reference/stage0/antt-project.json", "tools/fuzz", "rattle/bootstrap.sh", "rattle/bootstrap/steps.sh", "tools/proofs", ".github/workflows", ".github/actions", ".github/scripts", "tools/check.py", "stack/test.sh", "stack/controls.py", "antt/devloop.sh", "stack/cargo-rattle", "tools/packages", ".github/rulesets", "rattle/tests/packages", "rattle/bazel/crates.bzl", "rattle/bazel/step_cache.sh", "rattle/bazel/step_cache_test.sh", "rattle/bazel/test_step_cache.py", "rattle/tests/windows/build"] + ["rattle/library/%s/BUILD.bazel" % crate for crate in ("core", "os", "access", "global", "alloc", "heap", "std")]
 
 
 
