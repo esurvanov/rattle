@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """remote.py: the answer is `pass` only for Bazel status 0, every other case leaves the GitHub jobs to run, and the key stays out of sight."""
 import argparse
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -18,6 +20,11 @@ KEY = "k3y-0123456789-abcdef"
 BUILT = "bazel-out/k8-fastbuild/bin/compiler/cli/rattle/rattle"
 
 
+def keep_work(test):
+    """The work folder stays, so that a test can look at what the cleanup left in it."""
+    return mock.patch.object(R.shutil, "rmtree", lambda *a, **k: None)
+
+
 class Fake:
     """Stands for Bazel. `plan` maps the verb to (status, text); `commands` keeps every command it was given."""
 
@@ -28,19 +35,15 @@ class Fake:
     def __call__(self, command):
         self.commands.append(list(command))
         verb = next(a for a in command[1:] if not a.startswith("--"))
-        if False:
-            built = self.folder / "rattle" / BUILT
-            built.parent.mkdir(parents=True, exist_ok=True)
-            built.write_text(self.builds.pop(0))
-        if verb == "info":
-            base = self.folder / "base"
-            base.mkdir(exist_ok=True)
+        if verb in ("test", "build"):
+            root = next(a for a in command if a.startswith("--output_user_root=")).split("=", 1)[1]
+            self.base = Path(root) / "0123456789abcdef"
+            (self.base / "server").mkdir(parents=True, exist_ok=True)
+            (self.base / "java.log").write_text(f"header {self.leak}")
             if self.leak:
-                (base / "java.log").write_text(f"header {self.leak}")
-                (base / "other.log").write_text(f"header {self.leak}")
-            return 0, str(base)
-        if verb == "cquery":
-            return 0, f"INFO: x\n{BUILT}\n"
+                (self.base / "other.log").write_text(f"header {self.leak}")
+        if verb == "shutdown" and "shutdown" in self.plan:
+            return self.plan["shutdown"]
         if verb == "test" and "test" in self.plan:
             return self.plan["test"]
         if verb == "build" and "build" in self.plan:
@@ -116,6 +119,25 @@ class Answer(Case):
     def test_a_timeout_is_a_timeout(self):
         self.assertEqual(self.go(Fake(self.dir, {"test": (None, "")}))[0], "timeout")
 
+    def test_a_test_that_reads_the_whole_tree_is_never_run_or_counted_here(self):
+        label = R.NEEDS_TREE[0]
+        for where in (dict(tests=[{"ws": "rattle", "labels": ["//a:t", label]}]),
+                      dict(proofs=[{"ws": "rattle", "labels": [label]}]),
+                      dict(not_run=[f"rattle:{label}"])):
+            with self.subTest(where=where):
+                fake = Fake(self.dir)
+                outcome, out = self.go(fake, **where)
+                self.assertEqual((outcome, out["outcome"], out["checked"]), ("skipped", "skipped", "none"))
+                self.assertEqual(fake.commands, [])
+                self.assertIn("reads the whole source tree", self.summary.read_text())
+
+    def test_every_test_that_needs_the_tree_is_a_test_of_this_tree(self):
+        root = Path(R.__file__).resolve().parents[2] / "rattle"
+        for label in R.NEEDS_TREE:
+            package, name = label.lstrip("/").split(":")
+            text = (root / package / "BUILD.bazel").read_text(encoding="utf-8")
+            self.assertIn(f'name = "{name.removesuffix("_test")}"', text, label)
+
     def test_no_key_is_unavailable_and_runs_nothing(self):
         fake = Fake(self.dir)
         with mock.patch.dict(os.environ, {R.KEY_VARIABLE: ""}):
@@ -166,10 +188,65 @@ class Key(Case):
             R.check_arguments(["bazel", "build", f"--x={KEY}"], KEY)
 
     def test_java_log_is_removed_and_a_file_that_still_has_the_key_makes_the_run_fail(self):
-        outcome, out = self.go(Fake(self.dir, leak=KEY))
+        fake = Fake(self.dir, leak=KEY)
+        with keep_work(self):
+            outcome, out = self.go(fake)
         self.assertEqual(outcome, "failed")
-        self.assertFalse((self.dir / "base" / "java.log").exists())
+        self.assertFalse((fake.base / "java.log").exists())
         self.assertIn("other.log", self.summary.read_text())
+        self.assertNotIn(KEY, self.summary.read_text() + self.out.read_text())
+
+    def test_a_cleanup_that_can_not_be_confirmed_is_not_a_pass(self):
+        # `shutdown` that fails or does not finish, and a run that left no output base to search
+        for plan in ((1, ""), (None, "")):
+            with self.subTest(plan=plan):
+                outcome, out = self.go(Fake(self.dir, {"shutdown": plan}))
+                self.assertEqual((outcome, out["outcome"], out["checked"]), ("unavailable", "unavailable", "none"))
+                self.assertIn("could not be confirmed", self.summary.read_text())
+
+        def no_base(command):
+            return 0, ""
+        self.assertEqual(self.go(no_base)[0], "unavailable")
+
+    def test_a_file_that_can_not_be_removed_or_read_is_not_a_pass(self):
+        base = self.dir / "root" / "hash"
+        (base / "server").mkdir(parents=True)
+        for name in ("unlink", "read_bytes"):
+            (base / "java.log").write_bytes(b"x")
+            (base / "command.log").write_bytes(b"x")
+            with self.subTest(name=name), mock.patch.object(R.Path, name, side_effect=OSError("no")):
+                self.assertTrue(R.clean_output(self.dir / "root", KEY)[1])
+        self.assertEqual(R.clean_output(self.dir / "root", KEY), ([], []))
+
+    @unittest.skipIf(os.name == "nt", "the stand-in for bazel is a script with a `#!` line")
+    def test_after_a_timeout_the_server_is_stopped_and_the_log_removed_and_searched(self):
+        # The real Run, with a stand-in for the bazel program: `test` writes java.log and command.log and hangs.
+        bazel = self.dir / "bazel"
+        marker = self.dir / "shut-down"
+        bazel.write_text(f"""#!{sys.executable}
+import os, sys, time
+from pathlib import Path
+base = Path(next(a for a in sys.argv if a.startswith("--output_user_root=")).split("=", 1)[1]) / "abc"
+if sys.argv[-1] == "shutdown":
+    Path({str(marker)!r}).write_text("yes")
+    sys.exit(0)
+(base / "server").mkdir(parents=True, exist_ok=True)
+(base / "java.log").write_text(os.environ["{R.KEY_VARIABLE}"])
+(base / "command.log").write_text(os.environ["{R.KEY_VARIABLE}"])
+print("Loading: still here", flush=True)
+time.sleep(60)
+""")
+        bazel.chmod(0o755)
+        a = argparse.Namespace(root=str(self.dir), shards=str(self.shards()), instance="pr-7", compiler="artifact abc",
+                               limit_minutes=0.05, bazel=str(bazel), summary=str(self.summary), github_output=str(self.out))
+        printed = io.StringIO()
+        with keep_work(self), contextlib.redirect_stdout(printed), mock.patch.dict(os.environ, {"RUNNER_TEMP": str(self.dir)}):
+            outcome = R.run(a)
+        self.assertEqual(outcome, "failed")          # the key was in command.log: that outweighs the timeout
+        self.assertTrue(marker.exists(), "shutdown did not run")
+        self.assertEqual(list(self.dir.glob("remote-*/out/abc/java.log")), [])
+        self.assertIn("command.log", self.summary.read_text())
+        self.assertIn("Loading: still here", printed.getvalue())
         self.assertNotIn(KEY, self.summary.read_text() + self.out.read_text())
 
     def test_the_instance_of_a_pull_request_is_its_own_and_nothing_else_has_one(self):

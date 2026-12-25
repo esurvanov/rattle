@@ -15,7 +15,11 @@ What it keeps, and test_remote.py keeps each:
 * The key (`BUILDBUDDY_API_KEY`, in the environment) reaches Bazel through a credential helper, tools/ci/buildbuddy-helper.
   It is never in a command line, a file or a build event stream: Bazel writes every `--remote_header` into the build event
   files and into java.log of its output base, so none is used, and `--build_event_*` and `--bes_*` are refused.
-* The output base is searched for the key when the run ends, and java.log is removed whatever happened.
+* However the run ends, a timeout too, Bazel's server is shut down, java.log is removed and the output base is searched for
+  the key. That works on the folders on disk, so it does not need an answer from Bazel. A run for which one of these can't be
+  confirmed is not a pass.
+* A selection that reaches a test that reads the source tree itself (NEEDS_TREE) is `skipped`: a machine that has only the
+  declared files would check less of the tree and still pass.
 * Only the `rattle` workspace goes: a selection that reaches another workspace (the proofs of `stack/`) is not covered, and
   the answer is `skipped`.
 * No result comes from a cache, so a pass does not depend on who may write one (FRESH_FLAGS, FRESH_STARTUP; test_workflow_rules.py
@@ -34,6 +38,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -45,6 +50,12 @@ KEY_VARIABLE = "BUILDBUDDY_API_KEY"
 HOST = "remote.buildbuddy.io"
 WORKSPACE = "rattle"
 OUTCOMES = ("pass", "failed", "unavailable", "timeout", "skipped")
+# Tests whose result depends on files that they can't declare: they walk the whole source tree when they run. Only a runner that
+# has the checkout can run them, so a change that reaches one runs on GitHub. The list is here, in the base's tools, so that a
+# change can't take itself off it.
+NEEDS_TREE = ("//compiler/syntax/tests/roundtrip:roundtrip_test",)
+# The time for `shutdown` after the run, which the limit of the run doesn't cover: after a timeout nothing is left of that.
+CLEANUP_SECONDS = 120
 # Bazel's own words for a refusal of the service, as they appear in its output (the first group), and its exit codes for an
 # error of the remote side (34, 32) or of the machine (36, 37). Anything else that is not 0 is a failure of a target.
 REFUSED = re.compile(r"UNAUTHENTICATED|PERMISSION_DENIED|RESOURCE_EXHAUSTED|UNAVAILABLE|DEADLINE_EXCEEDED|exceeding your organization"
@@ -128,32 +139,42 @@ def lockfile_flag(cwd):
     return "--lockfile_mode=error" if (Path(cwd) / "MODULE.bazel.lock").is_file() else "--lockfile_mode=update"
 
 
-def leaked(folder, key):
-    """The files directly in the output base (and in `server/`) that hold the key. java.log is where Bazel puts it."""
-    if not key:
-        return []
-    needle = key.encode()
-    out = []
-    base = Path(folder)
-    for path in [p for p in base.glob("*") if p.is_file()] + [p for p in base.glob("server/*") if p.is_file()]:
-        try:
-            if needle in path.read_bytes():
-                out.append(str(path))
-        except OSError:
-            pass
-    return out
+def output_bases(output_user_root):
+    """The output bases that Bazel made under its output user root: each has a folder `server/`."""
+    return sorted(p for p in Path(output_user_root).glob("*") if (p / "server").is_dir())
 
 
-def clean_output_base(base, key):
-    """Removes java.log* and says which file still has the key. Called whatever the run did."""
-    if not base:
-        return []
-    for path in Path(base).glob("java.log*"):
+def clean_output(output_user_root, key):
+    """Removes java.log* and searches what is left for the key, on disk: it works when Bazel was stopped or hangs.
+
+    -> (files that hold the key, what could not be confirmed). The key is where Bazel puts it: in java.log, in another file of
+    the output base or in `server/`."""
+    found, unsure = [], []
+    bases = output_bases(output_user_root)
+    if not bases:
+        unsure.append("Bazel left no output base to search")
+    for base in [Path(output_user_root), *bases]:
+        for path in base.glob("java.log*"):
+            try:
+                path.unlink()
+            except OSError:
+                unsure.append(f"{path} could not be removed")
+        for path in [*base.glob("*"), *base.glob("server/*")]:
+            try:
+                if path.is_file() and key and key.encode() in path.read_bytes():
+                    found.append(str(path))
+            except OSError:
+                unsure.append(f"{path} could not be read")
+    return found, unsure
+
+
+def stop_server(output_user_root):
+    """Kills the servers that did not answer `shutdown`, by the process numbers that Bazel wrote down."""
+    for base in output_bases(output_user_root):
         try:
-            path.unlink()
-        except OSError:
+            os.kill(int((base / "server" / "server.pid.txt").read_text().strip()), signal.SIGKILL)
+        except (OSError, ValueError, AttributeError):
             pass
-    return leaked(base, key)
 
 
 def write_outputs(path, **values):
@@ -182,13 +203,16 @@ class Run:
         self.cwd, self.env, self.deadline = cwd, env, time.monotonic() + timeout
 
     def __call__(self, command):
-        left = self.deadline - time.monotonic()
+        # `shutdown` has a time of its own: it has to run when the run used up all of the limit.
+        left = CLEANUP_SECONDS if command[-1] == "shutdown" else self.deadline - time.monotonic()
         if left <= 0:
             return None, ""
         try:
             done = subprocess.run(command, cwd=self.cwd, env=self.env, capture_output=True, text=True, timeout=left, errors="replace")
         except subprocess.TimeoutExpired as e:
-            text = (e.stdout or b"") if isinstance(e.stdout, str) else ""
+            # What it printed until then, which says where it hung. It comes as bytes, whatever `text` says.
+            text = "".join(p.decode("utf-8", "replace") if isinstance(p, bytes) else p or "" for p in (e.stdout, e.stderr))
+            print(text[-5000000:])
             return None, text
         text = done.stdout + done.stderr
         print(text[-5000000:])
@@ -222,6 +246,10 @@ def run(a, bazel_call=None, now=time.monotonic):
     if others:
         state["reason"] = f"the change also reaches the workspace(s) {', '.join(others)}, which are not run here"
         return finish()
+    whole = sorted(set(labels) & set(NEEDS_TREE))
+    if whole:
+        state["reason"] = f"the change reaches {', '.join(whole)}, which reads the whole source tree: only the jobs on GitHub have it"
+        return finish()
     if not key:
         state["outcome"], state["reason"] = "unavailable", f"{KEY_VARIABLE} is empty: no key for this run (a fork, or the secret is not set)"
         return finish()
@@ -254,19 +282,23 @@ def run(a, bazel_call=None, now=time.monotonic):
     try:
         body()
     finally:
-        base = _output_base(call, startup)
-        call([a.bazel, *startup, "shutdown"])
-        found = clean_output_base(base or output_user_root, key) + leaked(output_user_root, key)
+        # The server goes first: it writes java.log as long as it runs, and after a timeout it is still running.
+        status, _ = call([a.bazel, *startup, "shutdown"])
+        unsure = []
+        if status != 0:
+            stop_server(output_user_root)
+            unsure.append("Bazel's server did not confirm that it shut down")
+        found, more = clean_output(output_user_root, key)
+        unsure += more
         if found:
             state["notes"].append("the key was found in a file of the output base, so the run is not counted: " + ", ".join(found))
             state["outcome"], state["reason"] = "failed", "the key of the service was found in a file that this run left behind"
+        if unsure:
+            state["notes"].append("the cleanup could not be confirmed: " + "; ".join(unsure))
+            if state["outcome"] == "pass":
+                state["outcome"], state["reason"] = "unavailable", "it could not be confirmed that no file of this run keeps the key"
         shutil.rmtree(work, ignore_errors=True)
     return finish()
-
-
-def _output_base(call, startup):
-    status, text = call(["bazel", *startup, "info", "output_base"])
-    return text.strip().splitlines()[-1] if status == 0 and text.strip() else None
 
 
 def main(argv):

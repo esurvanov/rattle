@@ -186,18 +186,27 @@ a rule that decides which of the two a change needs.
 
 **How it says yes.** `tools/ci/remote.py` calls Bazel once for all targets of the selection (the ones that did not fit a shard
 as well) and writes `outcome=pass` only for exit status 0. `failed`, `unavailable` (a refusal, a limit, a missing key, a
-machine that is gone, or Bazel's own warning about the remote service: with a key that BuildBuddy refuses, Bazel measured exit 0 after running on the client), `timeout` and `skipped` (a selection that reaches another workspace or had errors) all say no. The job
+machine that is gone, or Bazel's own warning about the remote service: with a key that BuildBuddy refuses, Bazel measured exit 0 after running on the client), `timeout` and `skipped` (a selection that reaches another workspace, had errors or holds a test that needs the source tree) all say no. The job
 never fails by itself (`continue-on-error`), so a dead run cannot hide the jobs below. `rattle-tests` and `rattle-proofs` run
 unless the run succeeded **and** said `pass`; `ci-ok` excuses them being skipped only then (`gate.py`, `remote_passed`). Nothing
 else is excused: not the compiler job, not any other job, not a pass without a count of targets. If BuildBuddy is down, over its
 limit or refuses the key, the answer is `unavailable` and the shards run as today, so a run is slower by the time that the
 attempt took, never green by accident. The planted bugs in the block of `controls.py` that is headed BuildBuddy guard this.
 
+**Tests that need the source tree.** A remote machine has a target's declared inputs and nothing else. A test that walks the tree
+when it runs would check a part of it there and pass, and `ci-ok` would accept that. `//compiler/syntax/tests/roundtrip`, which
+parses every `.rt` and `.rs` file of `rattle/`, is such a test: 8,823 files with the checkout, 1,009 with its declared inputs.
+`remote.py` names it in `NEEDS_TREE` and answers `skipped` for every selection that reaches it, so the shards on GitHub run all of
+that change. The test itself now fails when one file of each part of the tree is not among those it found. A new test of this kind
+has to be added to the list; to find one, run the tests once as the shards do and once with
+`--experimental_use_hermetic_linux_sandbox` (only declared inputs) and compare what they print.
+
 **The key.** It is in the environment of one step, handed to the client's container by name (`--env BUILDBUDDY_API_KEY`), and
 reaches Bazel through a credential helper (`tools/ci/buildbuddy-helper`), not through `--remote_header`: Bazel writes every header
 into the build event files and into `java.log` of the output base. `remote.py` refuses `--build_event*`, `--bes_*`,
 `--execution_log*` and any header flag, passes no results page, removes `java.log*` when it ends and counts the run as failed when
-the key is found in any file of the output base. `workflow_rules.py` keeps the one exception to "no secret in a pull request's
+the key is found in any file of the output base. It does this after a timeout as well: Bazel's server is shut down with a time of its
+own, and the folders are searched on disk. A run whose cleanup can't be confirmed is not a `pass`. `workflow_rules.py` keeps the one exception to "no secret in a pull request's
 workflow": the job `rattle-remote` of ci.yml, with `github.event_name == 'pull_request'`,
 `github.event.pull_request.head.repo.full_name == github.repository` and
 `contains(format(',on,{0},', github.event.pull_request.number), format(',{0},', vars.BUILDBUDDY))` as terms of its `if:` and one

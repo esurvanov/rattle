@@ -1345,9 +1345,19 @@ CONTROLS = [
      "test_remote", "test_a_failing_target_is_not_a_pass"),
     (CI + "remote.py", '    if status == 0 and WARNED.search(output or ""):', "    if False:", "test_remote",
      "test_exit_zero_after_a_warning_from_the_service_is_not_a_pass"),
-    (CI + "remote.py", "        if found:\n", "        if False:\n", "test_remote", "test_java_log_is_removed_and_a_file_that_still_has_the_key_makes_the_run_fail"),
+    (CI + "remote.py", "        if found:\n", "        if False:\n", "test_remote",
+     ("test_java_log_is_removed_and_a_file_that_still_has_the_key_makes_the_run_fail",
+      "test_after_a_timeout_the_server_is_stopped_and_the_log_removed_and_searched")),
     (CI + "remote.py", "        if any(a.startswith(f) for f in FORBIDDEN_FLAGS):", "        if False:",
      "test_remote", "test_the_flags_that_write_the_key_into_a_file_are_refused"),
+    # a test that reads the whole source tree runs remotely, where it reads a part of it and passes; after a timeout `shutdown`
+    # has no time left; a cleanup that nothing confirms is a pass all the same
+    (CI + "remote.py", "    if whole:\n", "    if False:\n", "test_remote", "test_a_test_that_reads_the_whole_tree_is_never_run_or_counted_here"),
+    (CI + "remote.py", 'CLEANUP_SECONDS if command[-1] == "shutdown" else ', "", "test_remote",
+     "test_after_a_timeout_the_server_is_stopped_and_the_log_removed_and_searched"),
+    (CI + "remote.py", '            if state["outcome"] == "pass":\n                state["outcome"], state["reason"] = "unavailable"',
+     '            if False:\n                state["outcome"], state["reason"] = "unavailable"', "test_remote",
+     "test_a_cleanup_that_can_not_be_confirmed_is_not_a_pass"),
     (CI + "remote.py", '    if shards.get("errors"):', "    if False:", "test_remote", "test_a_selection_with_errors_or_in_other_workspaces_is_skipped_never_passed"),
     (CI + "remote.py", "    if others:\n", "    if False:\n", "test_remote", "test_a_selection_with_errors_or_in_other_workspaces_is_skipped_never_passed"),
     (CI + "remote.py", '    if not key:\n        state["outcome"]', '    if False:\n        state["outcome"]', "test_remote", "test_no_key_is_unavailable_and_runs_nothing"),
@@ -1649,7 +1659,7 @@ CONTROLS = [
      "test_serial_lane", ("test_a_step_that_fails_in_the_middle_of_a_lane_fails_the_lane", "test_the_status_of_the_failing_step_is_kept")),
 ]
 
-COPY = [CI.rstrip("/"), "tools/fuzz", "rattle/bootstrap.sh", "rattle/bootstrap/steps.sh", "tools/proofs", ".github/workflows", ".github/actions", ".github/scripts", "tools/check.py", "stack/test.sh", "stack/controls.py", "antt/devloop.sh", "stack/cargo-rattle", "tools/packages", ".github/rulesets", "rattle/tests/packages", "rattle/bazel/crates.bzl", "rattle/bazel/step_cache.sh", "rattle/bazel/step_cache_test.sh", "rattle/bazel/test_step_cache.py", "rattle/tests/windows/build"] + ["rattle/library/%s/BUILD.bazel" % crate for crate in ("core", "os", "access", "global", "alloc", "heap", "std")]
+COPY = [CI.rstrip("/"), "tools/fuzz", "rattle/bootstrap.sh", "rattle/bootstrap/steps.sh", "tools/proofs", ".github/workflows", ".github/actions", ".github/scripts", "tools/check.py", "stack/test.sh", "stack/controls.py", "antt/devloop.sh", "stack/cargo-rattle", "tools/packages", ".github/rulesets", "rattle/tests/packages", "rattle/bazel/crates.bzl", "rattle/bazel/step_cache.sh", "rattle/bazel/step_cache_test.sh", "rattle/bazel/test_step_cache.py", "rattle/tests/windows/build", "rattle/compiler/syntax/tests/roundtrip/BUILD.bazel"] + ["rattle/library/%s/BUILD.bazel" % crate for crate in ("core", "os", "access", "global", "alloc", "heap", "std")]
 
 
 
