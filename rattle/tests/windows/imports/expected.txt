@@ -38,3 +38,6 @@ exit=0
 last error 78 78 78
 process id is set true
 exit=0
+== library
+last error 91
+exit=0

@@ -47,6 +47,10 @@ unsafe extern "C" {}
 #[link(name = "a")]
 unsafe extern "system" {}
 
+// But an object with a `"win64"` block can also be linked for Windows.
+#[link(name = "kernel32")]
+unsafe extern "win64" {}
+
 #[link(name = "a")]
 unsafe extern "win64" {}
 

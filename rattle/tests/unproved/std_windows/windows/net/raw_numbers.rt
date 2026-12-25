@@ -34,7 +34,7 @@ fn check(number: i32, is_right: bool) {
 /// A new `SOCKET`, and the descriptor that `std` has for it.
 fn made(kind: i32) -> (u64, i32) {
     let socket = unsafe { WSASocketW(AF_INET, kind, 0, core::ptr::null_mut(), 0, 1) };
-    check(1, socket < 0x7FFF_FFFF && socket % 4 == 0);
+    check(1, socket >= 4 && socket <= 0x7FFF_FFFC && socket % 4 == 0);
     (socket as u64, socket as i32 + 1)
 }
 

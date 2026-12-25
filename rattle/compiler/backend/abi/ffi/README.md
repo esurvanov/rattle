@@ -73,11 +73,11 @@ unsafe extern "system" {
 
 As in Rust, a block of `"C"`, `"system"` or `"win64"` can name the library of its functions. The name is checked and then dropped: a build for Windows takes the functions of a `"win64"` block from the closed list of Windows functions and those of a `"C"` block from the DLL of `--image`, and a build for Linux takes all of them from the image. So what a name could promise and not keep is refused:
 
-- In a build for Windows, a `"win64"` (or `"system"`) block has to name a library of the closed list: `bcryptprimitives`, `iphlpapi`, `kernel32` or `ws2_32`, in capitals or not, and without `.dll`. The function may be in another one of them, as in Rust. Functions of your own DLL go in a `"C"` block, whose name can be any.
+- A `"win64"` block, and in a build for Windows a `"system"` one, has to name a library of the closed list: `bcryptprimitives`, `iphlpapi`, `kernel32` or `ws2_32`, in capitals or not, and without `.dll`. The function may be in another one of them, as in Rust. Functions of your own DLL go in a `"C"` block, whose name can be any. For a `"win64"` block this holds in a build for Linux too, since `link_windows` can link its object for Windows and no longer knows the name. If the functions are in a Linux image, leave the attribute out. An attribute that a `cfg` removes, such as `#[cfg_attr(windows, link(name = "mylib"))]` of a `.rs` file in a build for Linux, isn't checked: if that object is linked for Windows, the block's functions come from the closed list, whatever the library.
 - `kind = "raw-dylib"` binds the functions to the library that it names, so the list has to have each of them in that one. It is for these blocks only, once on each.
 - `kind = "dylib"` is the same as no kind. Other kinds, `modifiers` and `import_name_type` are refused.
 
-The tests are [`tests/errors/foreign/link.rt`](../../../../tests/errors/foreign/link.rt) and the `link_*.rt` beside it, and `link/`, `raw_sockets/`, `windows/raw_sockets.rt` and `windows/net/raw_numbers.rt` in `tests/unproved/std_windows`.
+The tests are [`tests/errors/foreign/link.rt`](../../../../tests/errors/foreign/link.rt) and the `link_*.rt` beside it, and `link/`, `raw_sockets/`, `windows/raw_sockets.rt` and `windows/net/raw_numbers.rt` in `tests/unproved/std_windows`. [`tests/windows/imports`](../../../../tests/windows/imports) links for Windows what was compiled for Linux.
 
 ### `"system"`
 

@@ -23,6 +23,8 @@ pub struct W24 { pub a: u64, pub b: u64, pub c: u64 }
 #[derive(Clone, Copy)]
 pub struct W16 { pub a: u64, pub b: u64 }
 
+// The name is checked and then dropped: these functions come from the image, and not from a DLL.
+#[link(name = "kernel32")]
 unsafe extern "win64" {
     // Assembly: each answers with what it saw, as the comments in `extra.c` say.
     safe fn copy_align(s: W24) -> u64;

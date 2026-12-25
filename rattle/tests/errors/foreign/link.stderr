@@ -70,16 +70,16 @@ error: only an `extern "system"` or `"win64"` block in a build for Windows can h
 43 | #[link(name = "a", kind = "raw-dylib")]
    |   ^^^^
 
-error: only an `extern "system"` or `"win64"` block in a build for Windows can have the kind `raw-dylib`, and only once
-  --> link.rt:53:3
+error: Windows' own functions come from `bcryptprimitives`, `iphlpapi`, `kernel32` and `ws2_32`. To call any other library, declare its functions in an `extern "C"` block and give the link its DLL with `--image`. In a build for Linux, leave out the `#[link(..)]` if the image has the functions
+  --> link.rt:54:3
    |
-53 | #[link(name = "kernel32", kind = "raw-dylib")]
+54 | #[link(name = "a")]
    |   ^^^^
 
-error: this attribute can't go here
-  --> link.rt:56:3
+error: only an `extern "system"` or `"win64"` block in a build for Windows can have the kind `raw-dylib`, and only once
+  --> link.rt:57:3
    |
-56 | #[link(name = "a")]
+57 | #[link(name = "kernel32", kind = "raw-dylib")]
    |   ^^^^
 
 error: this attribute can't go here
@@ -88,4 +88,10 @@ error: this attribute can't go here
 60 | #[link(name = "a")]
    |   ^^^^
 
-found 15 errors
+error: this attribute can't go here
+  --> link.rt:64:3
+   |
+64 | #[link(name = "a")]
+   |   ^^^^
+
+found 16 errors

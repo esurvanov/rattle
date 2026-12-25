@@ -538,7 +538,7 @@ impl ForeignError {
             ForeignError::Variadic =>
                 "`...` can end only the parameters of an import in an `unsafe extern \"C\"` or `\"win64\"` block, after another parameter, and the import can't be `safe`",
             ForeignError::UnknownLibrary =>
-                "Windows' own functions come from `bcryptprimitives`, `iphlpapi`, `kernel32` and `ws2_32`. To call any other library, declare its functions in an `extern \"C\"` block and give the link its DLL with `--image`",
+                "Windows' own functions come from `bcryptprimitives`, `iphlpapi`, `kernel32` and `ws2_32`. To call any other library, declare its functions in an `extern \"C\"` block and give the link its DLL with `--image`. In a build for Linux, leave out the `#[link(..)]` if the image has the functions",
             ForeignError::MisplacedRawLibrary =>
                 "only an `extern \"system\"` or `\"win64\"` block in a build for Windows can have the kind `raw-dylib`, and only once",
             ForeignError::NotInLibrary =>

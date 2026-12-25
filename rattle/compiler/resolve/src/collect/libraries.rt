@@ -8,7 +8,9 @@
 //! of `--image`. In one for Linux, all come from the image. So a name is accepted unless it promises something else:
 //!
 //! - A `"win64"` block names a library of the closed list. Otherwise `#[link(name = "mylib")]` over a function `send`
-//!   would silently get the `send` of `ws2_32`. As in Rust, the function itself may be in another library.
+//!   would silently get the `send` of `ws2_32`. As in Rust, the function itself may be in another library. This holds in
+//!   a build for Linux too: its objects can be linked for Windows, and the link no longer knows the name. (A `"system"`
+//!   block is C's in such a build, and the link for Windows never takes a function of C's from the closed list.)
 //! - `kind = "raw-dylib"` binds a function to exactly this library, so there the list has to have it in this one.
 //! - Rust's other kinds (`static`, `framework`, ..) and arguments (`modifiers`, ..) are refused, since no step reads them.
 
@@ -27,7 +29,6 @@ pub(super) fn check_block<'s>(
     is_windows: bool,
     is_win64: bool,
 ) -> Outcome<Option<&'s str>> {
-    let is_listed = is_windows && is_win64;
     let mut raw = None;
     for index in 0..attributes.len() {
         let attribute = attributes.element(index);
@@ -36,10 +37,10 @@ pub(super) fn check_block<'s>(
         } else if attribute.name().as_str() == "link" {
             let (library, is_raw) = library(attribute)?;
             let span = attribute.name().span();
-            if is_raw && (raw.is_some() || !is_listed) {
+            if is_raw && (raw.is_some() || !is_windows || !is_win64) {
                 return Err((span, Error::Foreign(ForeignError::MisplacedRawLibrary)));
             }
-            if is_listed && !KNOWN_IMPORTS.iter().any(|it| is_dll(it.0, library)) {
+            if is_win64 && !KNOWN_IMPORTS.iter().any(|it| is_dll(it.0, library)) {
                 return Err((span, Error::Foreign(ForeignError::UnknownLibrary)));
             }
             if is_raw {
