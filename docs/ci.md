@@ -195,7 +195,7 @@ attempt took, never green by accident. The planted bugs in the block of `control
 
 **Tests that need the source tree.** A remote machine has a target's declared inputs and nothing else. A test that walks the tree
 when it runs would check a part of it there and pass, and `ci-ok` would accept that. `//compiler/syntax/tests/roundtrip`, which
-parses every `.rt` and `.rs` file of `rattle/`, is such a test: 8,823 files with the checkout, 1,009 with its declared inputs.
+parses every `.rt` and `.rs` file of `rattle/` outside folders named `build`, is such a test: 8,823 files with the checkout, 1,009 with its declared inputs.
 `remote.py` names it in `NEEDS_TREE` and answers `skipped` for every selection that reaches it, so the shards on GitHub run all of
 that change. The test itself now fails when one file of each part of the tree is not among those it found. A new test of this kind
 has to be added to the list; to find one, run the tests once as the shards do and once with
