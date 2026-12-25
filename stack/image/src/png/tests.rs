@@ -113,6 +113,21 @@ fn what_is_written_reads_back_as_the_same_pixels() {
 }
 
 #[test]
+fn a_palette_picture_that_starts_with_a_transparent_black_pixel_reads_back() {
+    let colours = [[0, 0, 0, 0], [200, 10, 10, 255], [0, 0, 0, 255], [10, 200, 10, 128]];
+    let scatter = noise(64 * 64, 3);
+    for used in 2..=4 {
+        let image = picture(64, 64, |x, y| match (y * 64 + x) as usize {
+            0 => colours[0],
+            at => colours[scatter[at] as usize % used],
+        });
+        let file = encode(&image);
+        assert_eq!(layout(&file).0, 3, "{used} colours: a palette");
+        assert_eq!(decode(&file).unwrap().pixels(), image.pixels(), "{used} colours");
+    }
+}
+
+#[test]
 fn the_smallest_layout_that_keeps_every_pixel_is_written() {
     // Opaque colour with more than 256 colours: RGB, no alpha.
     let colour = picture(40, 40, |x, y| [(x * 6) as u8, (y * 6) as u8, 100, 255]);
@@ -710,3 +725,28 @@ const ALL: &[(&str, Fixture)] = &[
     ("ADAM7_TINY", ADAM7_TINY),
 ];
 // END GENERATED FIXTURES
+
+#[test]
+fn a_profile_goes_only_with_a_layout_of_its_space() {
+    let profile = |space: &[u8; 4]| {
+        let mut bytes = noise(200, 9);
+        bytes[16..20].copy_from_slice(space);
+        Some(bytes)
+    };
+    // The colour type is the byte 25 of the file: 0 and 4 are grey.
+    let grey = |file: &[u8]| matches!(file[25], 0 | 4);
+    // With two shades, alpha and no profile, a palette is the smallest.
+    for (width, height, shades) in [(2, 2, 256), (40, 40, 256), (40, 40, 2)] {
+        for alpha in [255, 9] {
+            let shade = move |x: u32, y: u32| ((x * x + y * 7 + x * y) % shades * 90) as u8;
+            let image = picture(width, height, |x, y| [shade(x, y), shade(x, y), shade(x, y), alpha]);
+            assert!(shades > 2 || alpha == 255 || encode(&image)[25] == 3);
+            let of_rgb = encode(&image.clone().with_icc(profile(b"RGB ")));
+            let of_grey = encode(&image.clone().with_icc(profile(b"GRAY")));
+            assert!(!grey(&of_rgb) && grey(&of_grey), "{width} {shades} {alpha}");
+            for file in [of_rgb, of_grey] {
+                assert_eq!(decode(&file).unwrap().pixels(), image.pixels());
+            }
+        }
+    }
+}

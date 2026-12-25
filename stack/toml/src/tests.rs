@@ -524,6 +524,20 @@ fn the_specifications_invalid_examples_are_refused() {
 }
 
 #[test]
+fn a_key_is_found_again_in_a_table_of_any_size() {
+    // Around the size at which a table starts its index of keys.
+    for n in [15, 16, 17, 18, 40] {
+        let text: String = (0..n).map(|i| format!("k{i} = {i}
+")).collect();
+        assert_eq!(ok(&text).entries().len(), n);
+        for i in 0..n {
+            bad_why(&format!("{text}k{i} = 1"), "redefining a key");
+            assert!(parse(&format!("{text}[k{i}]")).is_err(), "[k{i}] after {n} keys");
+        }
+    }
+}
+
+#[test]
 fn limits_are_enforced() {
     // Input size.
     let big = "#".repeat(MAX_SIZE + 1);
@@ -657,4 +671,16 @@ fn many_keys_and_many_tables_are_read_in_linear_time() {
     assert!(crate::parse(&tables).is_ok());
     // Scanning every earlier key for each new one takes far longer.
     assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+}
+
+/// The keys come from whoever wrote the input. A `HashMap` or `HashSet` made with its default hasher starts from a
+/// fixed value in a build with Rattle (rattle/library/std/README.md), so keys that collide can be chosen in advance.
+#[test]
+fn keys_from_the_file_are_kept_in_no_map_with_a_fixed_hash() {
+    for (file, source) in [("reader.rs", include_str!("reader.rs"))] {
+        for (n, line) in source.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            assert!(!code.contains("HashMap") && !code.contains("HashSet"), "{file}:{}: {line}", n + 1);
+        }
+    }
 }
