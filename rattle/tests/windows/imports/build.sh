@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # build.sh COMPILER LIBDIR OUT LINKER: links each program of src/ for Windows into OUT/NAME.exe, reads each file back
-# with check_mapped.py, and requires that each program of errors/ is refused with its message. Run the files on
-# Windows with run.cmd.
+# with check_mapped.py, and requires that each program of errors/ is refused with its message, by the compiler or by the
+# link. One of them, conditional_library.rs, is refused only if it is compiled for Windows: compiled for Linux, it has
+# to link. Run the files of src/ on Windows with run.cmd.
 #
 # COMPILER is a `rattle` (or `bootstrap`) that makes the objects, LINKER is the program `link_windows`. LIBDIR holds
 # the standard library built for Windows (`--target x86_64-windows`, which has `std::os::windows`): core, os, access,
