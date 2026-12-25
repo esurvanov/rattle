@@ -1,0 +1,107 @@
+// Copyright 2026 The Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#![dialect(Rust)]
+
+// An adapter asks its source for `count` and `last`, which a type may answer without a walk, in the order of rustc's
+// calls. It does so where the call is on the adapter itself. In generic code, and in an adapter around another one, the
+// trait's `count` and `last` walk by `next`: the last lines have rustc 1.97.1's in a comment.
+
+/// 1, 2 and 3.
+struct Traced(u32);
+
+impl Iterator for Traced {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        println!("next");
+        if self.0 == 3 {
+            return None;
+        }
+        self.0 += 1;
+        Some(self.0)
+    }
+
+    fn nth(&mut self, n: usize) -> Option<u32> {
+        println!("nth({n})");
+        if n >= 3 - self.0 as usize {
+            self.0 = 3;
+            return None;
+        }
+        self.0 += n as u32 + 1;
+        Some(self.0)
+    }
+
+    fn count(self) -> usize {
+        println!("count");
+        3 - self.0 as usize
+    }
+
+    fn last(self) -> Option<u32> {
+        println!("last");
+        if self.0 == 3 { None } else { Some(3) }
+    }
+}
+
+/// The items of a `Traced`, each lent from a table.
+struct Lent(Traced);
+
+impl Iterator for Lent {
+    type Item = &'static u32;
+
+    fn next(&mut self) -> Option<&'static u32> {
+        self.0.next().map(|n| &[1, 2, 3][n as usize - 1])
+    }
+
+    fn count(self) -> usize {
+        self.0.count()
+    }
+
+    fn last(self) -> Option<&'static u32> {
+        self.0.last().map(|n| &[1, 2, 3][n as usize - 1])
+    }
+}
+
+fn main() {
+    println!("chain");
+    println!("{}", Traced(0).chain(Traced(0)).count());
+    println!("{:?}", Traced(0).chain(Traced(0)).last());
+
+    println!("enumerate");
+    println!("{}", Traced(0).enumerate().count());
+
+    println!("peekable");
+    println!("{}", Traced(0).peekable().count());
+    println!("{:?}", Traced(0).peekable().last());
+    let mut ahead = Traced(0).peekable();
+    println!("{:?}", ahead.peek());
+    println!("{}", ahead.count());
+
+    println!("skip");
+    println!("{}", Traced(0).skip(1).count());
+    println!("{:?}", Traced(0).skip(1).last());
+
+    println!("{}", Traced(0).skip(9).count());
+    println!("{:?}", Traced(0).skip(9).last());
+
+    println!("copied");
+    println!("{}", Lent(Traced(0)).copied().count());
+    println!("{:?}", Lent(Traced(0)).copied().last());
+
+    println!("step_by");
+    println!("{}", Traced(0).step_by(2).count());
+    println!("{:?}", Traced(0).step_by(2).last());
+
+    println!("open types");
+    let last: Option<u8> = "1,2".split(',').map(|part| part.parse().unwrap()).skip(1).last();
+    println!("{last:?}");
+    let last: Option<String> = "1,2".split(',').map(Into::into).step_by(2).last();
+    println!("{last:?}");
+    let last: Option<Vec<u8>> = (0..2).map(|_| Default::default()).chain([vec![1]]).last();
+    println!("{last:?}");
+    println!("{}", (0..4).skip(1).by_ref().count());
+
+    println!("two adapters");
+    // rustc: nth(0), count, 2
+    println!("{}", Traced(0).skip(1).enumerate().count());
+}

@@ -34,6 +34,8 @@
 //! open. The file itself stays: removing it would let two openers lock two
 //! different files. A job that is done is dropped from memory at once, but
 //! its records stay in the file until `compact`, so call it now and then.
+//! On Unix a new queue and its lock file are for their owner alone (mode
+//! 0600), and `compact` keeps the permissions the queue's file has.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Write};
@@ -116,23 +118,12 @@ pub struct Job {
 enum State {
     Pending,
     InFlight,
-    Done,
     Dead,
 }
 
 struct Entry {
     job: Job,
     state: State,
-}
-
-impl Entry {
-    /// Marks the job done. Only its id is needed from here on, to keep the
-    /// entries in order, so the kind and the payload are freed.
-    fn finish(&mut self) {
-        self.state = State::Done;
-        self.job.kind = String::new();
-        self.job.payload = Vec::new();
-    }
 }
 
 /// A durable queue on one append-only file. Dropping it releases the lock;
@@ -142,6 +133,7 @@ pub struct Durable {
     /// Holds the lock on `<path>.lock` for as long as the queue lives.
     lock: File,
     file: File,
+    /// The jobs not done, in id order.
     entries: Vec<Entry>,
     next_id: u64,
     broken: bool,
@@ -160,11 +152,7 @@ impl Durable {
     /// and is cut too: then a job, or the word that one is done, is lost. The
     /// only sign of it is `cut_bytes`, so look at it when there was no crash.
     pub fn open(path: &Path) -> Result<Durable, Error> {
-        let lock = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(with_suffix(path, ".lock"))?;
+        let lock = private().write(true).create(true).truncate(false).open(with_suffix(path, ".lock"))?;
         match lock.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Err(Error::Locked),
@@ -175,7 +163,7 @@ impl Durable {
 
     /// Opens the file and replays it; `lock` is already held.
     fn open_locked(path: &Path, lock: File) -> Result<Durable, Error> {
-        let mut reader = OpenOptions::new().read(true).write(true).create(true).open(path)?;
+        let mut reader = private().read(true).write(true).create(true).open(path)?;
         let (entries, next_id, kept) = replay(&mut reader)?;
         let cut_bytes = reader.metadata()?.len().saturating_sub(kept);
         // A torn record left in place would sit in front of the next one.
@@ -212,7 +200,7 @@ impl Durable {
         if kind.len() > MAX_KIND || payload.len() > MAX_PAYLOAD {
             return Err(Error::TooBig);
         }
-        let unfinished = self.entries.iter().filter(|e| !matches!(e.state, State::Done | State::Dead)).count();
+        let unfinished = self.entries.iter().filter(|e| e.state != State::Dead).count();
         if unfinished >= MAX_PENDING {
             return Err(Error::Full);
         }
@@ -250,7 +238,7 @@ impl Durable {
         }
         let index = self.taken(id)?;
         self.append(&mark_body(2, id))?;
-        self.entries[index].finish();
+        self.entries.remove(index);
         Ok(())
     }
 
@@ -335,20 +323,25 @@ impl Durable {
     /// record and its failure records — and renames the new file over the
     /// old one, so done jobs stop taking space. If it is interrupted, the
     /// old file is still there and the leftover new file is ignored on the
-    /// next open. After a successful compaction the done jobs are
-    /// forgotten. After a flush that failed the queue is broken: drop it and
-    /// reopen the path.
+    /// next open. After a flush or a rename that failed the queue is broken:
+    /// drop it and reopen the path.
     pub fn compact(&mut self) -> Result<(), Error> {
+        self.compact_into(|tmp, old| {
+            let out = create_beside(tmp)?;
+            out.set_permissions(old.metadata()?.permissions())?;
+            Ok(out)
+        })
+    }
+
+    /// `compact`, with the new file that `create` makes of its path and the old file: a test gives one that fails.
+    pub(crate) fn compact_into(&mut self, create: impl FnOnce(&Path, &File) -> std::io::Result<File>) -> Result<(), Error> {
         if self.broken {
             return Err(broken_error());
         }
         let tmp = with_suffix(&self.path, ".compact");
         {
-            let mut out = OpenOptions::new().write(true).create(true).truncate(true).open(&tmp)?;
+            let mut out = create(&tmp, &self.file)?;
             for entry in &self.entries {
-                if entry.state == State::Done {
-                    continue;
-                }
                 out.write_all(&record(&enqueue_body(&entry.job)))?;
                 for _ in 0..entry.job.failed {
                     out.write_all(&record(&mark_body(3, entry.job.id)))?;
@@ -360,15 +353,15 @@ impl Durable {
                 return Err(Error::Io(e));
             }
         }
-        std::fs::rename(&tmp, &self.path)?;
-        if let Err(e) = sync_directory(&self.path) {
+        // POSIX lets a rename that ends in EIO have changed the name all the
+        // same. Records added to `self.file` would then be in no file.
+        if let Err(e) = std::fs::rename(&tmp, &self.path).and_then(|()| sync_directory(&self.path)) {
             self.broken = true;
             return Err(Error::Io(e));
         }
         match OpenOptions::new().append(true).open(&self.path) {
             Ok(file) => {
                 self.file = file;
-                self.entries.retain(|e| e.state != State::Done);
                 Ok(())
             }
             Err(e) => {
@@ -410,6 +403,34 @@ impl Drop for Durable {
         // Said out loud: closing the handle alone may release it late.
         let _ = self.lock.unlock();
     }
+}
+
+/// Options that make a new file for its owner alone; one that is there keeps its permissions.
+fn private() -> OpenOptions {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+}
+
+/// Makes an empty file at `path`, for its owner alone, or empties the one that an interrupted compaction left
+/// there. Anything else in its place is removed first: a link would lead the writes to another file, and so would
+/// a second name of one.
+fn create_beside(path: &Path) -> std::io::Result<File> {
+    if std::fs::symlink_metadata(path).is_ok_and(|there| !is_plain(&there)) {
+        std::fs::remove_file(path)?;
+    }
+    private().write(true).create(true).truncate(true).open(path)
+}
+
+/// Whether this is a file with one name.
+fn is_plain(there: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(there) != 1 {
+        return false;
+    }
+    there.is_file()
 }
 
 /// `path` with `suffix` appended to its file name.
@@ -535,7 +556,7 @@ fn apply(entries: &mut Vec<Entry>, last_id: &mut u64, body: &[u8]) -> Result<(),
                 return Err(Error::Corrupt);
             }
             if body[0] == 2 {
-                entry.finish();
+                entries.remove(index);
             } else {
                 entry.job.failed += 1;
                 if entry.job.failed == entry.job.max_attempts {
@@ -627,7 +648,7 @@ fn is_torn_tail(file: &mut File, header: &[u8]) -> Result<bool, Error> {
     Ok(length_is_torn(header) && rest.len() <= MAX_BODY && !holds_a_record(&rest))
 }
 
-/// Replays the file: the entries in id order, the next id and how many bytes
+/// Replays the file: the jobs not done in id order, the next id and how many bytes
 /// the complete records take. A torn last record is left out of that count;
 /// damage before it is `Error::Corrupt`.
 fn replay(file: &mut File) -> Result<(Vec<Entry>, u64, u64), Error> {

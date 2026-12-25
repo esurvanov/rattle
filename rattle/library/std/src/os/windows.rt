@@ -23,6 +23,8 @@ pub mod handle;
 pub mod io;
 pub mod iphlpapi;
 pub mod kernel32;
+mod kinds;
+mod last_error;
 pub mod net;
 pub mod paths;
 pub mod process;

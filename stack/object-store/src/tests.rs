@@ -45,6 +45,14 @@ fn bind() -> (TcpListener, SocketAddr) {
     (listener, address)
 }
 
+/// An address where nobody listens and that nobody else is given while the second part lives: it is the local port of
+/// an open connection. A port read from a listener that was then dropped is free for the next test that binds port 0.
+fn closed_address() -> (SocketAddr, (TcpListener, std::net::TcpStream)) {
+    let quiet = TcpListener::bind("127.0.0.1:0").unwrap();
+    let held = std::net::TcpStream::connect(quiet.local_addr().unwrap()).unwrap();
+    (held.local_addr().unwrap(), (quiet, held))
+}
+
 /// Accepts one connection, reads the request (head and body), then sends
 /// `script` and closes. Returns the address and a handle that gives back
 /// the raw request bytes.
@@ -525,8 +533,7 @@ fn access_denied_reads_the_xml_code() {
 #[test]
 fn connection_failure_is_a_client_error() {
     // Connect to a port that is not listening.
-    let (listener, address) = bind();
-    drop(listener); // close it so nothing is listening
+    let (address, _closed) = closed_address(); // nothing listens there, and nobody else is given the port
     let store = Store::new(test_config(format!("127.0.0.1:{}", address.port())));
     let d = example_date();
     let result = store.get("key", &d);
@@ -612,6 +619,37 @@ fn a_presigned_get_of_the_documented_request_is_signed_right() {
     );
     let signature = params.iter().find(|p| p.key == "X-Amz-Signature").unwrap();
     assert_eq!(signature.value, "6e848bd1eb6999ce153840e19741f7bc2fec9621c2ddebde65c394d3f09db377");
+}
+
+#[test]
+fn a_presigned_get_carries_the_session_token_and_signs_it() {
+    // The same request with temporary credentials. The signature is the one that
+    // botocore 1.45.8 (`S3SigV4QueryAuth`) makes for it.
+    let token = "not-a-secret/sts+token==";
+    let params = sigv4::presign(
+        &example_credentials().with_session_token(token),
+        "GET",
+        "/test.txt",
+        &[],
+        &documentation_date(),
+        "us-east-1",
+        "s3",
+        "examplebucket.s3.amazonaws.com",
+        86400,
+    );
+    let value = |key: &str| params.iter().find(|p| p.key == key).map(|p| p.value.as_str());
+    assert_eq!(value("X-Amz-Security-Token"), Some(token));
+    assert_eq!(value("X-Amz-Signature"), Some("d43d343ecb5b7050b7a440001187960eb268de32d480061d3983fc28893dc83f"));
+    // In the URL it is percent-encoded like every other value.
+    let store = Store::new(Config {
+        credentials: example_credentials().with_session_token(token),
+        ..test_config("localhost:9000".to_string())
+    });
+    let url = store.presign_get("a", &example_date(), 60).unwrap();
+    assert!(url.contains("&X-Amz-Security-Token=not-a-secret%2Fsts%2Btoken%3D%3D&"), "{url}");
+    // Credentials that have no token put none in the URL.
+    let url = Store::new(test_config("localhost:9000".to_string())).presign_get("a", &example_date(), 60).unwrap();
+    assert!(!url.contains("X-Amz-Security-Token"), "{url}");
 }
 
 #[test]
@@ -791,4 +829,14 @@ fn a_session_token_is_not_put_on_a_plain_http_request_to_another_machine() {
     for endpoint in ["localhost:9000", "LOCALHOST:9000", "http://127.0.0.1:9000", "http://[::1]:9000", "https://store.example"] {
         assert!(presigned(endpoint, true).is_ok(), "{endpoint}");
     }
+}
+
+#[test]
+fn a_run_of_spaces_counts_as_one_and_a_header_given_twice_is_signed_once() {
+    // AWS, "Create a signed API request", step 1: sequential spaces become one, and the values of one name stand on one
+    // line with commas between them, in the order given.
+    let headers = [Header::new("My-Header1", "  a   b   c "), Header::new("host", "example.com"), Header::new("my-header1", "d")];
+    let (canonical, signed) = sigv4::canonical_request_for_test("GET", "/", "", &headers, "hash");
+    assert_eq!(signed, "host;my-header1");
+    assert_eq!(canonical, "GET\n/\n\nhost:example.com\nmy-header1:a b c,d\n\nhost;my-header1\nhash");
 }

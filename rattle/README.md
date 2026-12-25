@@ -30,7 +30,7 @@ A verified program can still abort by running out of stack or heap, and the back
 
 ## Getting started
 
-The quickest way to try Rattle is the download: [0.1.0-preview.2](https://github.com/rattle-foundation/rattle/releases/tag/v0.1.0-preview.2) holds the compiler for Linux and Windows on x86-64, with no build. The [main README](../README.md#get-started) shows how to check and run it. It is early, nobody has audited it, and on Windows it proves nothing. The rest of this section builds the compiler from source.
+The quickest way to try Rattle is the download: [0.1.0-preview.3](https://github.com/rattle-foundation/rattle/releases/tag/v0.1.0-preview.3) holds the compiler for Linux and Windows on x86-64, with no build. The [main README](../README.md#get-started) shows how to check and run it. It is early, nobody has audited it, and on Windows it proves nothing. The rest of this section builds the compiler from source.
 
 You will need x86-64 Linux with AVX2, 16 GiB of memory, about 10 GB of disk, network access, gcc, and [Bazelisk](https://bazel.build/install/bazelisk) installed as `bazel`. [Build the compiler from source](#building-from-source), which takes four to six hours and also needs rustup and 32 GiB of memory, and then run the following from this folder.
 
@@ -56,14 +56,24 @@ build/bank
 
 ## Building from source
 
-Bootstrapping the compiler takes four to six hours on 12 cores with 32 GiB of memory. One run in this project took 2 h 28 min on 16 cores ([the record](docs/bootstrap-linux.md)). You will need [rustup](https://rustup.rs), network access, Bash 4.4 or later, the GNU command line tools (coreutils 8.31 or later), and the x86 model in `../x86-model`. Then run:
+Bootstrapping the compiler took 2 h 15 min on 16 hardware threads, with a peak of 28 GB of memory (including the page cache) and 8 GB of disk; allow 32 GiB of memory. The stages and the comparison of the result with the published package are in [the record](docs/bootstrap-linux.md). You will need [rustup](https://rustup.rs), network access, Bash 4.4 or later, the GNU command line tools (coreutils 8.31 or later), and the x86 model in `../x86-model`. Then run:
 
 ```sh
 (cd ../antt && rustup target add x86_64-unknown-linux-musl)
 ./bootstrap.sh
 ```
 
-This builds AnTT with Cargo, uses AnTT to build a first compiler, and then rebuilds the compiler with itself four times, checking that the last two builds match byte for byte. The result is in `build/rattle`. A healthy run can be silent for an hour, and it prints a harmless note that some functions aren't compiled. After editing the compiler or the logic, run `./bootstrap.sh build/rattle` to rebuild from your existing compiler in about 45 minutes.
+This builds AnTT with Cargo, uses AnTT to build a first compiler, and then rebuilds the compiler with itself four times, checking that the last two builds match byte for byte. The result is in `build/rattle`. The compiler prints its version and commit in `rattle --version`, and both are compiled into it, so two builds have the same bytes only if they were given the same two values. To get the bytes of a release, export `RATTLE_VERSION` (for example `0.1.0-preview.3`) and `RATTLE_COMMIT` (the 40 digits of the commit the release was built from) before you run `./bootstrap.sh`; without them, the version is unknown and the commit is the one of your checkout. A healthy run can be silent for an hour, and it prints a harmless note that some functions aren't compiled. After editing the compiler or the logic, run `./bootstrap.sh build/rattle` to rebuild from your existing compiler in about 45 minutes.
+
+### Less disk
+
+A proof run keeps, for each step, the cache that AnTT builds it with, and no step reads it again. On a whole run these caches were 79 of 155 GB, as measured on the machine that builds the release. `--config=small-disk` does not keep them: each step starts with an empty cache and removes it when it ends, so a step never meets a cache that another wrote.
+
+```sh
+bazel build --config=small-disk //library/core:core
+```
+
+The results are the same files, byte for byte, and take the same processor time. In trials of `//library/core:core` the output went from 4.02 to 1.85 GB (54 % less), and a program with its verdict from 7.77 to 3.47 GB. The one thing that needs those caches is [the recheck of the proved compiler](bootstrap/recheck/README.md), so build what you recheck without this option.
 
 ## Testing
 

@@ -37,8 +37,12 @@ The answer is `undefined` for these, so nothing is claimed after them.
   Windows runs on a thread it starts. The model has no callback, and threads that Windows itself starts are not in it.
 - Console control events: `GenerateConsoleCtrlEvent` sends one, and the model does not cover them.
 - Another process: `CreateProcessW` and `GetExitCodeProcess` start one and ask about it (`TerminateProcess` has a row, for the program's own process; the program ends another with it, which the row does not say), and the three calls of the attribute list (`InitializeProcThreadAttributeList`, `UpdateProcThreadAttribute`, `DeleteProcThreadAttributeList`) make what `CreateProcessW` takes. The model has one process, and what another does is outside every claim. `PeekNamedPipe` asks how much a pipe holds, which the model does not say either, and `GetWindowsDirectoryW` gives a folder, as `GetSystemDirectoryW` does.
+- Names of the network: `GetAddrInfoW` looks one up, and `FreeAddrInfoW` frees its answer. The model does not say what a name means.
 - A thread's exit code: `GetExitCodeThread` gives one, and the model does not keep exit codes.
 - Stacks: their size, their guard page and what happens at their end.
 - The instructions between the calls. Joining this model to `../../../x86-model` is step 5 of the RFC, and so is the entry for the threat model.
-- Starting other processes. `std` has no such function on Windows yet.
+- Views of files: `CreateFileMappingW` makes a section of a file, and `MapViewOfFile` gives memory that shows it. Other processes can change that memory, a failing disk makes a read of it raise an exception, and the model has no kind of handle or region for either.
+- Disks and volumes: `GetDiskFreeSpaceExW` and `GetVolumeInformationByHandleW` say how much room there is and what the file system can do. `CopyFileExW` copies one named file to another. The model does not say what a name, a file's bytes or a volume are.
+- Changing a standard handle: after `SetStdHandle`, `GetStdHandle` gives another handle. The model takes each of its answers to stay the same.
+- Sharing a socket: `WSADuplicateSocketW` describes one for another process, and `WSASocketW` has a row only without such a description.
 - ARM64 Windows.

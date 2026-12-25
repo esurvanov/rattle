@@ -18,6 +18,7 @@
 # For each crate, in the order of test.sh: its library, then its tests, then each test in a process of its
 # own (the harness of rattle/bazel/harness, as the Bazel rule rattle_test runs it), and the programs
 # (src/main.rs) of the crates that have one. notes is also started and asked for /health.
+# HTTP tests also read the proved texts outside src/. See http/test_root.rs.
 #
 # What does not pass yet is listed below, each with its reason. The list has to stay true in both directions:
 # a crate or a test that fails and is not listed is an error, and one that is listed and passes is an error,
@@ -37,11 +38,16 @@ cd "$(dirname "$0")"
 #   ui-state: tests::components (6 tests) and, in tests::devtools, a_component_logs_once_to_every_sink_in_order and
 #       the_inspector_shows_the_live_tree_and_the_signals (they pass function items to Scope::child or Tree::render,
 #       and a function item is not Any under Rattle, which Tree asks for with TypeId::of::<F>())
+#   ws: tests::handshake::every_example_of_the_readme_checks_the_origin_before_it_takes_the_socket (it reads the
+#       README, which is outside src/)
 #   bindgen: tests::a_program_calls_c_through_the_written_module (runs rustc)
 #   cbindgen: tests::a_c_program_calls_the_crate_through_the_header (runs rustc)
+#   image: memory_tests (1 test; it has a #[global_allocator], and under Rattle the program that runs the tests sets one)
 #   rpc: tests::a_client_build_holds_no_server_body (runs rustc) and
 #       form::tests::a_form_with_a_file_reaches_the_function_the_same_with_or_without_a_script (runs node),
 #       both with std::process::Command
+#   server: tests::h2::memory, and rpc: tests::memory (they count memory with a #[global_allocator], and under Rattle
+#       the program that runs the tests sets one)
 
 # The library does not build. Its dependents are not built either, and are not listed.
 KNOWN_LIBRARY=(
@@ -186,13 +192,14 @@ done
 # ---- one crate's tests: build with --tests, list, build the harness, run each test -----------------------
 run_crate() {
   local folder=$1 name=$2 deps=$3 id test expected text status reason passed=0 failed=0
-  local log=$out/log/$name
+  local log=$out/log/$name root=$here/$folder/src/lib.rs
+  [ "$folder" != http ] || root=$here/http/test_root.rs
   [ "$(cat "$out/log/$name.lib")" = ok ] || { echo "no library" > "$log.tests"; return; }
-  if ! build_crate "$name" "$here/$folder/src/lib.rs" "$out/tests" --tests > "$log.tests.log" 2>&1; then
+  if ! build_crate "$name" "$root" "$out/tests" --tests > "$log.tests.log" 2>&1; then
     echo "failed to build" > "$log.tests"; first_error "$log.tests.log" >> "$log.tests"; return
   fi
   local opts=(); mapfile -t opts < <(interfaces "$name" "$out/lib")
-  if ! "$rattle" test-list --library-crates "$libraries" --crate-name "$name" --tests --output "$log.list" "${opts[@]}" "$here/$folder/src/lib.rs" > "$log.list.log" 2>&1; then
+  if ! "$rattle" test-list --library-crates "$libraries" --crate-name "$name" --tests --output "$log.list" "${opts[@]}" "$root" > "$log.list.log" 2>&1; then
     echo "failed to list" > "$log.tests"; first_error "$log.list.log" >> "$log.tests"; return
   fi
   if ! link_program "${name}_tests" "$out/harness/plain.rt" "$name" "$name" > "$log.harness.log" 2>&1; then

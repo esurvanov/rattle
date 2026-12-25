@@ -113,6 +113,26 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+/// How long a thread that has served a connection waits for another one before it ends.
+const THREAD_IDLE: Duration = Duration::from_secs(1);
+
+thread_local! {
+    /// Whether what this thread has just done leaves it unfit to serve another connection: a panic was caught on it,
+    /// or a `101` handed it to code of the program that runs for as long as it likes. It ends then, as it did
+    /// before threads were reused. (Thread locals of a handler stay, as they do in `serve_async`, whose workers
+    /// are long lived: a handler may not rely on the death of its thread.)
+    static TAINTED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `catch_unwind`, which also marks this thread as unfit to be used again when it catches a panic.
+pub(crate) fn caught<F: FnOnce() -> R, R>(f: AssertUnwindSafe<F>) -> std::thread::Result<R> {
+    let result = catch_unwind(f);
+    if result.is_err() {
+        TAINTED.set(true);
+    }
+    result
+}
+
 /// The largest body a request may carry.
 pub const MAX_BODY: usize = 1024 * 1024;
 /// How many connections may be open at once.
@@ -316,6 +336,16 @@ pub trait Transport: Send + Sync + 'static {
     fn speaks_http2(&self, _stream: &Self::Stream) -> bool {
         false
     }
+
+    /// Says on `stream` that its end, which comes now, is a fault: it is in the middle of an answer (a streamed body
+    /// failed, or the client did not take it in time) or of a request. An answer may end only where its connection
+    /// does (a stream to an HTTP/1.0 client has neither a length nor chunks), and then nothing else tells the client.
+    /// TLS sends an error alert. The default says nothing, as a plain socket has no word for it.
+    ///
+    /// A stream may say a last word when it is dropped (TLS: its `close_notify`), which would tell the client that
+    /// nothing is missing. So after this call the write side of the socket is shut down, and only then is the stream
+    /// dropped.
+    fn cut(&self, _stream: &mut Self::Stream) {}
 }
 
 /// Plain HTTP: the socket as it is.
@@ -464,6 +494,76 @@ fn new_thread(job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
     std::thread::Builder::new().spawn(job).map(drop)
 }
 
+/// The threads of the connections. One that has served its connection waits `THREAD_IDLE` for the next, since to
+/// start a thread costs more than a short connection does. A job never waits behind another: it is queued only for
+/// a thread that waits, and gets a new one otherwise.
+#[derive(Default)]
+struct Threads {
+    idle: Mutex<Idle>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct Idle {
+    /// Threads that wait, not counting those that a job in `jobs` is for.
+    waiting: usize,
+    jobs: Vec<Box<dyn FnOnce() + Send>>,
+    closed: bool,
+}
+
+impl Threads {
+    fn idle(&self) -> MutexGuard<'_, Idle> {
+        self.idle.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn start(self: &Arc<Threads>, job: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+        let mut idle = self.idle();
+        if idle.waiting > 0 {
+            idle.waiting -= 1;
+            idle.jobs.push(job);
+            self.ready.notify_one();
+            return Ok(());
+        }
+        drop(idle);
+        let threads = Arc::clone(self);
+        new_thread(Box::new(move || {
+            let mut job = job;
+            loop {
+                job();
+                if TAINTED.replace(false) {
+                    return;
+                }
+                let Some(next) = threads.next() else { return };
+                job = next;
+            }
+        }))
+    }
+
+    /// The next job for a thread that has done its own; None when none came in time, or the server has ended.
+    fn next(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        let mut idle = self.idle();
+        idle.waiting += 1;
+        let until = Instant::now() + THREAD_IDLE;
+        loop {
+            if let Some(job) = idle.jobs.pop() {
+                return Some(job);
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if idle.closed || left.is_zero() {
+                idle.waiting -= 1;
+                return None;
+            }
+            idle = self.ready.wait_timeout(idle, left).unwrap_or_else(|poisoned| poisoned.into_inner()).0;
+        }
+    }
+
+    /// The threads that wait end now.
+    fn close(&self) {
+        self.idle().closed = true;
+        self.ready.notify_all();
+    }
+}
+
 /// How the accept loop answers an `accept` that fails.
 #[derive(Clone, Copy)]
 struct Patience {
@@ -583,7 +683,10 @@ fn turn_away<T: Transport>(socket: &Arc<TcpStream>, response: Response, shared: 
 
 fn accept_loop<T: Transport>(listener: &TcpListener, router: &Arc<Router<Handler>>, shared: &Arc<Shared>, transport: &Arc<T>) -> io::Result<()> {
     let patience = Patience { wait: ACCEPT_WAIT, failures: ACCEPT_FAILURES };
-    accept_connections(&mut || listener.accept().map(|(stream, _)| stream), &new_thread, patience, router, shared, transport)
+    let threads = Arc::new(Threads::default());
+    let result = accept_connections(&mut || listener.accept().map(|(stream, _)| stream), &|job| threads.start(job), patience, router, shared, transport);
+    threads.close();
+    result
 }
 
 /// Takes connections from `accept` and gives each a thread from `spawn`, until
@@ -625,6 +728,8 @@ fn accept_connections<T: Transport>(
         if stream.set_read_timeout(Some(TIMEOUT)).and_then(|()| stream.set_write_timeout(Some(TIMEOUT))).is_err() {
             continue;
         }
+        // An answer in small writes (a streamed one, HTTP/2 frames) must not wait for the client's delayed ACK (Nagle).
+        let _ = stream.set_nodelay(true);
         let socket = Arc::new(stream);
         // Counted under the lock that `stop` also takes, after it has set the
         // flag: a connection is either refused here or counted before `stop`
@@ -726,9 +831,11 @@ fn serve_connection<T: Transport>(socket: &Arc<TcpStream>, router: &Router<Handl
             // (the socket under the stream is the one it cuts).
             let _ = stream.set_read_timeout(None);
             let _ = stream.set_write_timeout(Some(TIMEOUT));
+            // What runs there is the program's own and may take this thread's locals with it: the thread ends after.
+            TAINTED.set(true);
             // A panic there ends this connection, not the count of
             // open ones, which `stop` waits on.
-            let _ = catch_unwind(AssertUnwindSafe(move || then(Box::new(stream), early)));
+            let _ = caught(AssertUnwindSafe(move || then(Box::new(stream), early)));
         }
         Ok(End::Answered) => {
             // The transport says goodbye first (TLS: its `close_notify`), while the socket can still be written.
@@ -736,7 +843,19 @@ fn serve_connection<T: Transport>(socket: &Arc<TcpStream>, router: &Router<Handl
             drop(stream);
             drain(socket, &shared.stopping);
         }
-        Ok(End::Quiet) | Err(_) => {}
+        // (`drain` shuts the write side down first: see `Transport::cut`.)
+        Ok(End::Cut) => {
+            transport.cut(&mut stream);
+            drain(socket, &shared.stopping);
+            drop(stream);
+        }
+        // The same, with nobody to wait for.
+        Err(_) => {
+            transport.cut(&mut stream);
+            let _ = socket.shutdown(How::Write);
+            drop(stream);
+        }
+        Ok(End::Quiet) => {}
     }
     reserved.get()
 }
@@ -745,7 +864,7 @@ fn serve_connection<T: Transport>(socket: &Arc<TcpStream>, router: &Router<Handl
 /// is counted, and its place is free again).
 fn set_up<T: Transport>(socket: &Arc<TcpStream>, shared: &Shared, transport: &T, id: u64) -> Option<T::Stream> {
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
-    let accepted = catch_unwind(AssertUnwindSafe(|| transport.accept(socket, deadline))).unwrap_or_else(|_| Err(io::Error::other("accept panicked")));
+    let accepted = caught(AssertUnwindSafe(|| transport.accept(socket, deadline))).unwrap_or_else(|_| Err(io::Error::other("accept panicked")));
     if !T::RAW {
         let mut state = shared.state();
         state.handshaking -= 1;
@@ -829,7 +948,13 @@ impl Stopper {
         }
         let accepting = state.accepting;
         drop(state);
-        let reached = accepting && shared.wake.iter().any(|address| TcpStream::connect_timeout(address, WAKE_TIMEOUT).is_ok());
+        // The loops of the async mode were woken by the nudge above and are closing the listener. A connection made
+        // to wake them would then only be refused, and Windows takes two seconds to say so.
+        #[cfg(any(unix, windows))]
+        let nudged = !shared.acceptors.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty();
+        #[cfg(not(any(unix, windows)))]
+        let nudged = false;
+        let reached = accepting && !nudged && shared.wake.iter().any(|address| TcpStream::connect_timeout(address, WAKE_TIMEOUT).is_ok());
         // Not reached can also mean that a client came first: it ended the
         // loop, and the listener is closed. The loop says so in a moment.
         let patience = Instant::now() + WAKE_TIMEOUT;
@@ -938,11 +1063,18 @@ fn put(stream: &mut impl Write, life: &Life, mut bytes: &[u8]) -> io::Result<()>
 }
 
 /// Answers the requests on `stream`, one after the other, until one of them
-/// closes the connection or the client stops.
+/// closes the connection or the client stops. `Err` also when an answer stopped
+/// short (its body failed, or was not as long as it said): the caller has the
+/// stream, and must not end it as it ends one whose answer is whole (with TLS:
+/// no `close_notify`), since an HTTP/1.0 client has only the end to go by.
 pub fn handle(stream: &mut (impl Read + Write), router: &Router<Handler>) -> io::Result<()> {
     let never = AtomicBool::new(false);
     let life = Life { stopping: &never, set_timeout: None, set_write_timeout: None, timeout: TIMEOUT, peer: None, can_switch: false, prior_knowledge: true, reserve: None };
-    run(stream, router, &life).map(drop)
+    match run(stream, router, &life)? {
+        End::Cut => Err(io::Error::other("the answer stopped short")),
+        // (`Switch` is not reached: there is no socket to switch)
+        End::Quiet | End::Answered | End::Switch(..) => Ok(()),
+    }
 }
 
 /// How a connection ended without an error.
@@ -951,6 +1083,8 @@ enum End<T> {
     Quiet,
     /// With an answer that is the last one, whatever the client still sends: it is drained.
     Answered,
+    /// In the middle of an answer: its body failed, or was not as long as it said.
+    Cut,
     /// Handed over by a `101`: what serves it, and the bytes read past the request.
     Switch(T, Vec<u8>),
 }
@@ -999,11 +1133,12 @@ fn run(stream: &mut (impl Read + Write), router: &Router<Handler>, life: &Life) 
         }
         let response = if keep { answer.response } else { closing(answer.response) };
         if response.is_streamed() {
-            // Cut short: the client has what it has, and no more may follow it.
-            if !send_streamed(stream, life, &response, answer.head)? || !keep {
-                return Ok(End::Answered);
+            match send_streamed(stream, life, &response, answer.head)? {
+                Sent::Whole if keep => continue,
+                Sent::Whole | Sent::Refused => return Ok(End::Answered),
+                // The client has what it has, and no more may follow it.
+                Sent::Cut => return Ok(End::Cut),
             }
-            continue;
         }
         put(stream, life, &if answer.head { response.to_head_bytes() } else { response.to_bytes() })?;
         stream.flush()?;
@@ -1142,7 +1277,7 @@ fn answer(stream: &mut (impl Read + Write), router: &Router<Handler>, buffer: &m
         body
     };
     let call = Call { request: &request, params, body: &body, peer: life.peer };
-    match catch_unwind(AssertUnwindSafe(|| found(&call))) {
+    match caught(AssertUnwindSafe(|| found(&call))) {
         Ok(response) => {
             // HTTP/1.0 has no chunks: a streamed body there ends with the connection.
             let response = if request.version == (1, 0) { response.until_close() } else { response };
@@ -1181,24 +1316,34 @@ fn read_chunked(stream: &mut impl Read, buffer: &mut Vec<u8>, life: &Life, deadl
 
 /// The next piece of a streamed body; a panic in the producer is an error.
 fn pull(response: &Response) -> Option<io::Result<Vec<u8>>> {
-    catch_unwind(AssertUnwindSafe(|| response.next_piece())).unwrap_or_else(|_| Some(Err(io::Error::other("a piece panicked"))))
+    caught(AssertUnwindSafe(|| response.next_piece())).unwrap_or_else(|_| Some(Err(io::Error::other("a piece panicked"))))
 }
 
-/// Writes a streamed response. False when it was cut short or refused. The
-/// first piece is read before the head is written, so that its failure is
-/// a clean 500, not a 200 that stops.
-fn send_streamed(stream: &mut impl Write, life: &Life, response: &Response, head: bool) -> io::Result<bool> {
+/// What became of a streamed response.
+enum Sent {
+    Whole,
+    /// Its first piece failed: the client got a 500 in its place, which closes the connection.
+    Refused,
+    /// It stopped short of its end.
+    Cut,
+}
+
+/// Writes a streamed response. The first piece is read before the head is
+/// written, so that its failure is a clean 500, not a 200 that stops.
+fn send_streamed(stream: &mut impl Write, life: &Life, response: &Response, head: bool) -> io::Result<Sent> {
     let has_body = !head && response.has_body();
     let mut next = if has_body { Some(pull(response)) } else { None };
     if let Some(Some(Err(_))) = next {
         put(stream, life, &closing(Response::text(500, "internal server error")).to_bytes())?;
         stream.flush()?;
-        return Ok(false);
+        return Ok(Sent::Refused);
     }
-    put(stream, life, &response.to_head_bytes())?;
-    stream.flush()?;
+    // The head goes out with the first piece, which is there already.
+    let mut out = response.to_head_bytes();
     if !has_body {
-        return Ok(true);
+        put(stream, life, &out)?;
+        stream.flush()?;
+        return Ok(Sent::Whole);
     }
     let promised = response.promised_length();
     let mut sent: u64 = 0;
@@ -1206,26 +1351,31 @@ fn send_streamed(stream: &mut impl Write, life: &Life, response: &Response, head
         match next.take().unwrap_or_else(|| pull(response)) {
             Some(Ok(piece)) => {
                 sent += piece.len() as u64;
-                if promised.is_some_and(|promised| sent > promised) {
-                    return Ok(false);
+                let too_long = promised.is_some_and(|promised| sent > promised);
+                if !too_long {
+                    out.extend(if response.is_chunked() { http::response::chunk(&piece) } else { piece });
                 }
-                let bytes = if response.is_chunked() { http::response::chunk(&piece) } else { piece };
-                if !bytes.is_empty() {
-                    put(stream, life, &bytes)?;
+                if !out.is_empty() {
+                    put(stream, life, &out)?;
                     stream.flush()?;
+                    out.clear();
+                }
+                if too_long {
+                    return Ok(Sent::Cut);
                 }
             }
             None => {
-                if promised.is_some_and(|promised| sent < promised) {
-                    return Ok(false);
+                let whole = !promised.is_some_and(|promised| sent < promised);
+                if whole && response.is_chunked() {
+                    out.extend_from_slice(LAST_CHUNK);
                 }
-                if response.is_chunked() {
-                    put(stream, life, LAST_CHUNK)?;
+                if !out.is_empty() {
+                    put(stream, life, &out)?;
                     stream.flush()?;
                 }
-                return Ok(true);
+                return Ok(if whole { Sent::Whole } else { Sent::Cut });
             }
-            Some(Err(_)) => return Ok(false),
+            Some(Err(_)) => return Ok(Sent::Cut),
         }
     }
 }

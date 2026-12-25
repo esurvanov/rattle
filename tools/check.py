@@ -4,7 +4,7 @@
 """Run here what CI's first stage runs on your pull request, before you open it.
 
     python3 tools/check.py                # everything your change needs
-    python3 tools/check.py --quick        # only the repo checks: no build, a minute or two
+    python3 tools/check.py --quick        # only the repo checks: no build, a few minutes
     python3 tools/check.py --list         # name the steps, run nothing
     python3 tools/check.py --only naming  # one step, by the id that a CI failure names
     python3 tools/check.py --plan         # what your change selects (crates, packages, models)
@@ -19,7 +19,8 @@ printed as NOT RUN with the reason; CI runs it. Exit status: 0 passed, 1 failed,
 CI uses the same file: each first-stage job runs one group with
 `tools/check.py --ci --group NAME --base SHA --plan-file plan.json`.
 
-Standard library only; Python 3.9 or newer on Linux, macOS or Windows.
+Standard library only; Python 3.10 or newer on Linux, macOS or Windows (on 3.9 the tests of the scripts fail). Windows has no `python3`: write `py -3`.
+Use a full clone: in a `--depth 1` clone the history that the fork-changes step compares with is missing.
 """
 import argparse
 import json
@@ -27,6 +28,7 @@ import os
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,22 +71,25 @@ def tail(out, lines=60, width=400):
 
 
 def report(steps, runner=None, say=None, strict=False):
-    """Run each step. Returns (failed, not_run, results); a missing tool is a failure when strict (CI)."""
+    """Run each step. Returns (failed, not_run, results); a missing tool is a failure when strict (CI).
+    The steps that build nothing run side by side, one for each processor; the report keeps the order of the list."""
     runner, say = runner or run, say or print
     failed, skipped, results = [], [], []
-    for step in steps:
-        if step.missing:
-            say(f"NOT RUN  {step.id}: {step.missing}")
-            (failed if strict else skipped).append(step)
-            results.append((step, "not-run", step.missing, 0))
-            continue
-        code, out, took = runner(step)
-        say(f"{'ok     ' if code == 0 else 'FAILED '}  {step.id} ({took:.0f} s)")
-        results.append((step, "ok" if code == 0 else "failed", out, took))
-        if code:
-            failed.append(step)
-            say("    " + "\n    ".join(tail(out)))
-            say(f"    run it alone: python3 tools/check.py --only {step.id}")
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        early = pool.map(runner, [step for step in steps if S.quick(step) and not step.missing])
+        for step in steps:
+            if step.missing:
+                say(f"NOT RUN  {step.id}: {step.missing}")
+                (failed if strict else skipped).append(step)
+                results.append((step, "not-run", step.missing, 0))
+                continue
+            code, out, took = next(early) if S.quick(step) else runner(step)
+            say(f"{'ok     ' if code == 0 else 'FAILED '}  {step.id} ({took:.0f} s)")
+            results.append((step, "ok" if code == 0 else "failed", out, took))
+            if code:
+                failed.append(step)
+                say("    " + "\n    ".join(tail(out)))
+                say(f"    run it alone: python3 tools/check.py --only {step.id}")
     return failed, skipped, results
 
 

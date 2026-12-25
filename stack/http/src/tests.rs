@@ -148,6 +148,28 @@ fn the_head_ends_where_a_search_of_windows_says() {
 }
 
 #[test]
+fn a_length_of_as_many_digits_as_a_head_holds_is_read_on_a_small_stack() {
+    // (an unoptimized build needs the most stack, and a thread that has too little ends the whole program)
+    let zeros = "0".repeat(MAX_HEAD - 70);
+    for (digits, want) in [("5", Some(5)), ("18446744073709551615", usize::try_from(u64::MAX).ok()), ("18446744073709551616", None), ("5x", None)] {
+        let head = format!("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: {zeros}{digits}\r\n\r\n");
+        let length = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || match parse(head.as_bytes()) {
+                Ok(Parsed::Done(request, _)) => match request.framing() {
+                    Ok(Framing::Length(n)) => Some(n),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(length, want, "{digits}");
+    }
+}
+
+#[test]
 fn responses_carry_the_real_length_and_refuse_split_headers() {
     let response = Response::text(200, "hé").header("X-A", "1").unwrap();
     let text = String::from_utf8(response.to_bytes()).unwrap();
@@ -1044,4 +1066,24 @@ fn a_body_has_one_reading_or_the_head_is_refused() {
         assert_eq!(framing(&head), Err(Refused::Unsupported), "{head:?}");
     }
     assert_eq!(framing("POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n"), Err(Refused::Malformed));
+}
+
+/// `../test_root.rs` is the crate's root for the tests under Rattle, and says why. A module that it lacks would lose its
+/// tests there without a word, so it has to have those of `lib.rs`, with the same attributes and in the same order.
+#[test]
+fn the_two_roots_have_the_same_modules() {
+    fn code(text: &str) -> Vec<&str> {
+        text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).collect()
+    }
+    let lib = include_str!("lib.rs");
+    let mut wanted = Vec::new();
+    for line in code(lib).into_iter().filter(|l| *l != "#[path = \"head.rs\"]") {
+        if let Some((_, name)) = line.trim_end_matches(';').split_once("mod ") {
+            wanted.push(format!("#[path = \"src/{name}.rs\"]"));
+        }
+        wanted.push(line.to_string());
+    }
+    assert_eq!(code(include_str!("../test_root.rs")), wanted);
+    // Rattle refuses `mod head;` alone, since there is a `head.rt` too. rustc would not notice.
+    assert!(code(lib).windows(2).any(|l| l == ["#[path = \"head.rs\"]", "mod head;"]), "lib.rs has to name head.rs");
 }
