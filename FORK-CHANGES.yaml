@@ -1120,7 +1120,7 @@ files:
   - {"path": "rattle/compiler/backend/codegen/optimizing/passes/simplify/src/steps/runs.rt", "change": "edited", "why": "The room before a run of index checks is computed before the writes of phi registers that end its block, so that a function with such a run is optimized in full (#287)"}
   - {"path": "rattle/compiler/backend/codegen/optimizing/tests/notes/src/main.rt", "change": "edited", "why": "A sample with a run of index checks, which got a note before (#287)"}
   - {"path": "rattle/compiler/backend/codegen/optimizing/tests/notes/stdout", "change": "edited", "why": "A sample with a run of index checks, which got a note before (#287)"}
-  - {"path": "rattle/bootstrap/steps.sh", "change": "edited", "why": "`write_shims`, so that the image's Rust source can be written without a full stage 2 (#291); `dependencies` adds the crates of a `windows.deps` file when `TARGET=x86_64-windows` is set (#291); `crates` walks the graph in one awk process, from anthropics/rattle#382 (#217)"}
+  - {"path": "rattle/bootstrap/steps.sh", "change": "edited", "why": "`write_shims`, so that the image's Rust source can be written without a full stage 2 (#291); `dependencies` adds the crates of a `windows.deps` file when `TARGET=x86_64-windows` is set (#291); `crates` walks the graph in one awk process, from anthropics/rattle#382 (#217); `write_manifest` and `jobs_that_fit`, shared with the source-build check"}
   - {"path": "rattle/compiler/cli/rattle/src/config.rt", "change": "edited", "why": "`object -O3 --target x86_64-windows` makes its workers for Windows (#294); on Windows, the error that says O3 has no room for its tables says what to do there (#313)"}
   - {"path": "rattle/tools/format/src/lib.rt", "change": "edited", "why": "The formatter is built for Windows too, so the Windows package can hold rattle_format.exe"}
   - {"path": "rattle/tools/format/cli/src/main.rt", "change": "edited", "why": "The formatter is built for Windows too, so the Windows package can hold rattle_format.exe"}
@@ -1524,3 +1524,5 @@ files:
   - {"path": "antt/crates/antt-elab/src/scope/unbound.rs", "change": "edited", "why": "Update the `Begins::Modules` pattern for the co-named type field (E269)"}
   - {"path": "antt/docs/elaborator/codes/Scope-a-c.md", "change": "edited", "why": "Regenerated catalog of scope findings: `covered-module-operator` (E269)"}
   - {"path": "antt/docs/soundness-record.md", "change": "edited", "why": "Row E269 is shut: what it was, which releases, how it was found, which tests hold it"}
+  - {"path": "rattle/reference/stage0/stage0.sh", "change": "edited", "why": "`--check`: stops after MIR and translates only the named crates, for the source-build check in CI"}
+  - {"path": "rattle/reference/stage0/README.md", "change": "edited", "why": "Documents `--check`"}
