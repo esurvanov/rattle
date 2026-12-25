@@ -379,7 +379,7 @@ class CompilerCache(unittest.TestCase):
 
     def test_the_jobs_that_ask_what_main_published_may_read_the_runs_of_the_repository(self):
         text = self.read(".github/workflows/ci.yml")
-        for name in ("rattle-stamp", "rattle-select", "rattle-compiler", "rattle-tests", "rattle-proofs"):
+        for name in ("rattle-stamp", "rattle-select", "rattle-compiler", "rattle-tests", "rattle-proofs", "rattle-remote"):
             job = text[text.index(f"\n  {name}:\n"):]
             head = job[:job.index("steps:")]
             self.assertIn("      actions: read\n", head, name)
@@ -498,6 +498,77 @@ class WritePermission(unittest.TestCase):
 
     def test_issues_write_is_allowed_only_to_the_lanes_that_report(self):
         self.assertTrue(any("write permission issues" in p for p in problems(self.ISSUE, "ci.yml")))
+
+
+REMOTE = GOOD.replace("  a:\n    runs-on: ubuntu-latest", """  rattle-remote:
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(format(',on,{0},', github.event.pull_request.number), format(',{0},', vars.BUILDBUDDY)) }}
+    runs-on: ubuntu-latest""").replace("      - run: echo hi", """      - run: echo hi
+        env:
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}""")
+
+
+class BuildBuddyStaysInOnePlace(unittest.TestCase):
+    """The nightly run is the check that does not trust BuildBuddy: no other workflow may use it, or the check is not independent."""
+
+    WORDS = ("buildbuddy", "remote_executor", "remote_cache", "remote_instance_name", "bazel_remote")
+
+    def test_only_ci_yml_and_the_files_of_the_remote_run_name_it(self):
+        for f in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            if f.name == "ci.yml":
+                continue
+            text = f.read_text(encoding="utf-8").lower()
+            self.assertEqual([w for w in self.WORDS if w in text], [], f.name)
+
+    def test_the_composite_actions_do_not_name_it_either(self):
+        for f in sorted((ROOT / ".github/actions").glob("*/action.yml")):
+            text = f.read_text(encoding="utf-8").lower()
+            self.assertEqual([w for w in self.WORDS if w in text], [], str(f))
+
+    def test_the_night_runs_the_shards_of_github_for_every_test_and_proof(self):
+        text = (ROOT / ".github/workflows/nightly.yml").read_text(encoding="utf-8")
+        for want in ("bazel_select.py\" select --root . --all", "--kind tests --index", "--kind proofs --index", "tools/ci/lanes.py"):
+            self.assertIn(want, text)
+
+
+class BuildBuddyKey(unittest.TestCase):
+    """The one secret that a pull request's workflow may read, and what it takes."""
+
+    def secret_problems(self, text, name="ci.yml"):
+        return [p for p in problems(text, name) if "key" in p or "secret" in p]
+
+    def test_the_guarded_job_of_ci_yml_may_read_the_key(self):
+        self.assertEqual(self.secret_problems(REMOTE), [])
+
+    def test_no_other_workflow_may(self):
+        self.assertTrue(self.secret_problems(REMOTE, "other.yml"))
+
+    def test_no_other_job_may(self):
+        self.assertTrue(self.secret_problems(REMOTE.replace("rattle-remote:", "rattle-other:")))
+
+    def test_each_guard_is_needed(self):
+        for term in ("github.event_name == 'pull_request' && ", "github.event.pull_request.head.repo.full_name == github.repository && ",
+                     " && contains(format(',on,{0},', github.event.pull_request.number), format(',{0},', vars.BUILDBUDDY))"):
+            with self.subTest(term=term):
+                self.assertTrue(self.secret_problems(REMOTE.replace(term, "")))
+
+    def test_an_or_in_the_condition_undoes_the_guards(self):
+        self.assertTrue(self.secret_problems(REMOTE.replace("vars.BUILDBUDDY)) }}", "vars.BUILDBUDDY)) || true }}")))
+
+    def test_the_key_is_read_in_one_env_line_only(self):
+        self.assertTrue(self.secret_problems(REMOTE.replace("      - run: echo hi\n", "      - run: echo ${{ secrets.BUILDBUDDY_API_KEY }}\n")))
+        self.assertTrue(self.secret_problems(REMOTE.replace("BUILDBUDDY_API_KEY: ${{ secrets", "OTHER: ${{ secrets")))
+
+    def test_another_secret_in_the_job_is_still_refused(self):
+        self.assertTrue(self.secret_problems(REMOTE.replace("          BUILDBUDDY_API_KEY:", "          K: ${{ secrets.OTHER }}\n          BUILDBUDDY_API_KEY:")))
+
+    def test_a_second_job_with_the_same_line_is_refused(self):
+        twin = REMOTE + REMOTE.split("jobs:\n")[1].replace("rattle-remote:", "twin:")
+        self.assertTrue(self.secret_problems(twin))
+
+    def test_the_real_ci_yml_keeps_it(self):
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertEqual(self.secret_problems(text), [])
+        self.assertIn("rattle-remote:", text)
 
 
 if __name__ == "__main__":
