@@ -1547,3 +1547,10 @@ files:
   - {"path": "antt/docs/elaborator/codes/Scope-a-c.md", "change": "edited", "why": "Regenerated catalog of scope findings: `covered-module-operator` (E269)"}
   - {"path": "antt/docs/soundness-record.md", "change": "edited", "why": "Row E269 is shut: what it was, which releases, how it was found, which tests hold it"}
   - {"path": "rattle/compiler/test-harness/defs.bzl", "change": "edited", "why": "printing_test with in_source declares the package's files and the libraries' files as data, so a sandbox or a remote executor finds what the test reads"}
+  - {"path": "rattle/compiler/driver/tests/programs/BUILD.bazel", "change": "edited", "why": "the filegroup `corpus`: every file that a test reads by a relative path from its own folder"}
+  - {"path": "rattle/tests/language/futures/stack/BUILD.bazel", "change": "edited", "why": "`corpus_programs` exports the programs that another package reads by path"}
+  - {"path": "rattle/compiler/backend/build/tests/executables/copies/BUILD.bazel", "change": "edited", "why": "`corpus_samples` exports the folder that another package reads by path"}
+  - {"path": "rattle/compiler/backend/build/tests/executables/beside/BUILD.bazel", "change": "edited", "why": "`corpus_sample` exports the folder that another package reads by path"}
+  - {"path": "rattle/compiler/backend/passes/quick-specialize/tests/declared/BUILD.bazel", "change": "edited", "why": "`corpus_samples` exports the folder that another package reads by path"}
+  - {"path": "rattle/compiler/backend/passes/quick-specialize/tests/cold/BUILD.bazel", "change": "edited", "why": "`corpus_sample` exports the folder that another package reads by path"}
+  - {"path": "rattle/compiler/backend/codegen/quick/tests/fetches/BUILD.bazel", "change": "edited", "why": "`corpus_sample` exports the folder that another package reads by path"}

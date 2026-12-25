@@ -9,6 +9,9 @@ load("//bazel:rules.bzl", "rattle_binary", "rattle_library")
 # What a program that runs in its source folder reads of the libraries: their own files (rattle/bazel/rules.bzl, `_export_files`).
 _LIBRARY_FILES = ["//library/%s:%s_files" % (crate, crate) for crate in ["access", "alloc", "core", "global", "heap", "os", "std"]]
 
+# And the programs that the compiler's tests read by path (compiler/driver/tests/programs/src/written.rt).
+_CORPUS = ["//compiler/driver/tests/programs:corpus"]
+
 def unit_tests(name, deps, cc_deps = None, **kwargs):
     """Builds the library NAME, whose tests src/main.rt lists. NAME_test runs them."""
     rattle_library(name = name, deps = deps, **kwargs)
@@ -39,6 +42,6 @@ def printing_test(name, arguments = [], in_source = False, data = [], **kwargs):
         size = "large",
         srcs = ["//compiler/test-harness:compare.sh"],
         args = ["$(rootpath %s)" % name, "$(rootpath stdout)", "in-source" if in_source else "here"] + arguments,
-        data = [name, "stdout"] + data + (native.glob(["**"], exclude = ["BUILD.bazel", "stdout"], allow_empty = True) + _LIBRARY_FILES if in_source else []),
+        data = [name, "stdout"] + data + (native.glob(["**"], exclude = ["BUILD.bazel", "stdout"], allow_empty = True) + _LIBRARY_FILES + _CORPUS if in_source else []),
         tags = ["runs_program"] + (["external"] if in_source else []),
     )
