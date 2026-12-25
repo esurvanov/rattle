@@ -1,5 +1,5 @@
 == exports
-exports: 87 of 87
+exports: 104 of 104
 exit=0
 == each_dll
 last error 1234
