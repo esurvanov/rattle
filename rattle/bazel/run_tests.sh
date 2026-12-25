@@ -4,6 +4,9 @@
 
 # run_tests.sh HARNESS IO_HARNESS LIST [SECONDS]: runs each test in a process of its own.
 set -eu
+# A test that panics must not leave a core file, and the shell must not add "(core dumped)" to what the runner compares:
+# a machine whose limit is not 0 (a remote executor, a developer's shell) would do both.
+ulimit -c 0
 harness=$(realpath -e "$1")
 io_harness=$(realpath -e "$2")
 [ -s "$3" ] || { echo "there are no tests"; exit 1; }
