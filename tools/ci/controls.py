@@ -1338,7 +1338,10 @@ CONTROLS = [
     (WF, "    continue-on-error: true\n", "", "test_plan", "test_the_buildbuddy_job_runs_only_for_our_own_pull_requests_and_when_the_switch_is_on"),
     # the guards of the one job that reads the key
     (CI + "workflow_rules.py", "    for want in REMOTE_TERMS:", "    for want in ():", "test_workflow_rules",
-     ("test_an_or_in_the_condition_undoes_the_guards", "test_each_guard_is_needed")),
+     ("test_an_or_in_the_condition_undoes_the_guards", "test_each_guard_is_needed",
+      "test_guards_under_a_not_or_inside_brackets_are_refused")),
+    (CI + "workflow_rules.py", '    if re.search(r"!\\s*\\(", text) or not all(balanced(term) for term in terms):\n        terms = []\n', "",
+     "test_workflow_rules", "test_guards_under_a_not_or_inside_brackets_are_refused"),
     # remote.py: a failed target is a pass; the key left in a file is not noticed; two compilers that differ are taken;
     # a command line may open a stream with the key; a selection with errors or in another workspace passes; no key runs on
     (CI + "remote.py", '    if status == 0:\n        return "pass"', '    if status in (0, 3):\n        return "pass"',

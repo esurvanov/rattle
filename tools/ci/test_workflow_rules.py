@@ -601,6 +601,13 @@ class BuildBuddyKey(unittest.TestCase):
     def test_an_or_in_the_condition_undoes_the_guards(self):
         self.assertTrue(self.secret_problems(REMOTE.replace("vars.BUILDBUDDY)) }}", "vars.BUILDBUDDY)) || true }}")))
 
+    def test_guards_under_a_not_or_inside_brackets_are_refused(self):
+        inner = REMOTE.split("if: ${{ ")[1].split(" }}")[0]
+        for cond in (f"!(true && {inner} && true)", f"! (true && {inner} && true)", f"(false && {inner} && true) == false"):
+            with self.subTest(cond=cond):
+                self.assertTrue(self.secret_problems(REMOTE.replace(inner, cond)))
+        self.assertEqual(self.secret_problems(REMOTE.replace(inner, "!cancelled() && !failure() && " + inner)), [])
+
     def test_the_key_is_read_in_one_env_line_only(self):
         self.assertTrue(self.secret_problems(REMOTE.replace("      - run: echo hi\n", "      - run: echo ${{ secrets.BUILDBUDDY_API_KEY }}\n")))
         self.assertTrue(self.secret_problems(REMOTE.replace("BUILDBUDDY_API_KEY: ${{ secrets", "OTHER: ${{ secrets")))

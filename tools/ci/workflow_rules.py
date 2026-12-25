@@ -180,6 +180,9 @@ def remote_job_problems(body):
     text = " ".join(cond.group(1).split()) if cond else ""
     text = re.sub(r"^\$\{\{\s*(.*?)\s*\}\}$", r"\1", text)
     terms = [t.strip() for t in text.split("&&")] if text and "||" not in text and "${{" not in text and "#" not in text else []
+    # `!(a && b)` splits into `!(a` and `b)`: a guard between brackets that do not close in its own term is not a guard.
+    if re.search(r"!\s*\(", text) or not all(balanced(term) for term in terms):
+        terms = []
     for want in REMOTE_TERMS:
         if want not in terms:
             out.append(f"must have `{want}` as a whole `&&` term of its `if:`, and no `||`")
