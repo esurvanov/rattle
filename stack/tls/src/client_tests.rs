@@ -19,6 +19,7 @@ mod tests {
     use crate::recordlayer::{Event, RecordLayer};
     use crate::schedule::{EarlySecret, TrafficSecret, Transcript};
     use crate::server::{self, CertificateEntryOut};
+    use crypto::mlkem768;
 
     const CHUNKS: [usize; 3] = [1, 100, 1 << 20];
 
@@ -276,13 +277,24 @@ mod tests {
             let secret = [0x42u8; 32];
             let shares = hello.key_shares.unwrap();
             // (a client that sent no share is answered with a share anyway: the test is about its refusal)
-            let (public, shared) = if self.o.group == SECP256R1 {
+            let (public, shared): (Vec<u8>, Vec<u8>) = if self.o.group == HYBRID {
+                match shares.find(HYBRID) {
+                    Some(entry) => {
+                        let (key, peer) = entry.key_exchange.split_first_chunk().unwrap();
+                        let (ciphertext, first) = mlkem768::encapsulate(key, &[0x43; 32]).unwrap();
+                        let second = crypto::x25519::shared_secret(&secret, peer.try_into().unwrap()).unwrap();
+                        let public = [&ciphertext[..], &crypto::x25519::public_key(&secret)].concat();
+                        (public, [first, second].concat())
+                    }
+                    None => (vec![1; 1120], vec![1; 64]),
+                }
+            } else if self.o.group == SECP256R1 {
                 let key = crypto::ecdh_p256::SecretKey::from_bytes(&secret).unwrap();
                 let shared = match shares.find(SECP256R1) {
                     Some(entry) => key.shared_secret(entry.key_exchange).unwrap(),
                     None => [1; 32],
                 };
-                (key.public_key().to_vec(), shared)
+                (key.public_key().to_vec(), shared.to_vec())
             } else {
                 let shared = match shares.find(GROUP) {
                     Some(entry) => {
@@ -290,7 +302,7 @@ mod tests {
                     }
                     None => [1; 32],
                 };
-                (crypto::x25519::public_key(&secret).to_vec(), shared)
+                (crypto::x25519::public_key(&secret).to_vec(), shared.to_vec())
             };
             let share = self.o.share.clone().unwrap_or(public);
             let key_share =
@@ -497,14 +509,21 @@ mod tests {
         assert_eq!((out[0], out[1..3].to_vec()), (22, vec![3, 3]));
         assert_eq!(hello.cipher_suites.iter().collect::<Vec<_>>(), [0x1303, 0x1301]);
         assert_eq!(hello.supported_versions.unwrap().iter().collect::<Vec<_>>(), [0x0304]);
-        assert_eq!(hello.supported_groups.unwrap().iter().collect::<Vec<_>>(), [GROUP, SECP256R1]);
+        assert_eq!(hello.supported_groups.unwrap().iter().collect::<Vec<_>>(), [HYBRID, GROUP, SECP256R1]);
         assert_eq!(hello.signature_algorithms.unwrap().iter().collect::<Vec<_>>(), [ECDSA_SECP256R1_SHA256]);
         assert_eq!(hello.server_name, Some("example.test"));
         let alpn = hello.alpn.unwrap();
         assert_eq!(alpn.iter().collect::<Vec<_>>(), [&b"h2"[..], &b"http/1.1"[..]]);
         let shares: Vec<(u16, usize)> =
             hello.key_shares.unwrap().iter().map(|e| (e.group, e.key_exchange.len())).collect();
-        assert_eq!(shares, [(GROUP, 32), (SECP256R1, 65)]);
+        assert_eq!(shares, [(HYBRID, 1216), (GROUP, 32), (SECP256R1, 65)]);
+        // The hybrid has the ML-KEM key first (of the fifth draw of `Scripted::new(90)`), then the X25519 value of the
+        // share beside it (RFC 10024 section 4.1, RFC 9954 section 3.2).
+        let shares = hello.key_shares.unwrap();
+        let hybrid = shares.find(HYBRID).unwrap().key_exchange;
+        let seed: [u8; 64] = std::array::from_fn(|i| 95u8.wrapping_add(i as u8));
+        assert_eq!(hybrid[..1184], mlkem768::key_pair(&seed).1);
+        assert_eq!(hybrid[1184..], *shares.find(GROUP).unwrap().key_exchange);
         assert_eq!(hello.legacy_session_id.len(), 32);
         assert_eq!(hello.cookie, None);
         assert!(!hello.pre_shared_key);
@@ -528,7 +547,7 @@ mod tests {
 
     #[test]
     fn a_failing_random_source_or_a_bad_protocol_name_starts_no_connection() {
-        for fail_on in 1..=4 {
+        for fail_on in 1..=5 {
             let mut random = Scripted::new(1);
             random.fail_on = Some(fail_on);
             let config = Arc::new(harness::config(pinned()));
@@ -547,7 +566,7 @@ mod tests {
         let out = client_with(config).output();
         let hello = ClientHello::parse_message(&out[5..]).unwrap();
         assert!(hello.key_shares.unwrap().is_empty());
-        assert_eq!(hello.supported_groups.unwrap().iter().collect::<Vec<_>>(), [GROUP, SECP256R1]);
+        assert_eq!(hello.supported_groups.unwrap().iter().collect::<Vec<_>>(), [HYBRID, GROUP, SECP256R1]);
     }
 
     // ---------------------------------------------------------------------------
@@ -924,7 +943,7 @@ mod tests {
         assert!(one.key_shares.unwrap().is_empty());
         let shares = two.key_shares.unwrap();
         assert_eq!(shares.iter().map(|e| (e.group, e.key_exchange.len())).collect::<Vec<_>>(), [(GROUP, 32)]);
-        assert_eq!(two.supported_groups.unwrap().iter().collect::<Vec<_>>(), [GROUP, SECP256R1]);
+        assert_eq!(two.supported_groups.unwrap().iter().collect::<Vec<_>>(), [HYBRID, GROUP, SECP256R1]);
         assert_eq!(two.cookie, Some(&[0xc0, 0x0c, 0x1e][..]));
         assert_eq!(one.server_name, two.server_name);
         // And the handshake goes on to the end, with the transcript of section 4.4.1.
@@ -956,6 +975,8 @@ mod tests {
             (Some(SECP256R1), None, false, "not new and offered"),
             (Some(SECP256R1), Some(vec![1]), false, "not new and offered"),
             (Some(0x0018), None, false, "not new and offered"),
+            (Some(HYBRID), None, false, "not new and offered"),
+            (Some(HYBRID), Some(vec![1]), false, "not new and offered"),
         ] {
             let mut config = harness::config(pinned());
             config.ask_for_retry = asked_for_retry;
@@ -1108,11 +1129,123 @@ mod tests {
         let (hello_one, hello_two) =
             (ClientHello::parse_message(&first[5..]).unwrap(), ClientHello::parse_message(&second[5..]).unwrap());
         let (one, two) = (hello_one.key_shares.unwrap(), hello_two.key_shares.unwrap());
-        for group in [GROUP, SECP256R1] {
+        for group in [HYBRID, GROUP, SECP256R1] {
             assert_eq!(one.find(group).unwrap().key_exchange, two.find(group).unwrap().key_exchange, "{group:#06x}");
         }
-        assert_eq!(two.iter().count(), 2);
+        assert_eq!(two.iter().count(), 3);
         assert_eq!(hello_two.cookie, Some(&[7, 7][..]));
+    }
+
+    // ---------------------------------------------------------------------------
+    // X25519MLKEM768
+
+    fn picks_the_hybrid() -> Opts {
+        let mut o = Opts::honest();
+        o.group = HYBRID;
+        o
+    }
+
+    #[test]
+    fn a_server_that_picks_the_hybrid_from_the_first_hello_finishes_the_handshake_with_no_retry() {
+        for chunk in CHUNKS {
+            let mut c = client();
+            let mut f = Fake::new(picks_the_hybrid());
+            handshake_with(&mut c, &mut f, chunk).unwrap();
+            assert_eq!(c.status(), Status::Connected { alpn: Some(b"h2".to_vec()) }, "chunk {chunk}");
+            assert_eq!(f.client_finished, Some(true), "chunk {chunk}");
+            assert!(!harness::retried(&c));
+            c.write(b"over the hybrid").unwrap();
+            f.on_bytes(&c.output());
+            assert_eq!(f.data, b"over the hybrid");
+        }
+    }
+
+    #[test]
+    fn after_a_retry_request_with_only_a_cookie_the_server_may_still_pick_the_hybrid() {
+        let mut c = client();
+        let mut o = picks_the_hybrid();
+        o.retries = 1;
+        o.retry_group = None;
+        o.retry_cookie = Some(vec![7, 7]);
+        let mut f = Fake::new(o);
+        handshake_with(&mut c, &mut f, 1 << 20).unwrap();
+        assert_eq!(c.status(), Status::Connected { alpn: Some(b"h2".to_vec()) });
+        assert_eq!(f.client_finished, Some(true));
+        assert!(harness::retried(&c));
+    }
+
+    #[test]
+    fn a_retry_request_for_the_hybrid_gets_a_second_hello_with_its_share_alone_and_finishes() {
+        let mut c = asking();
+        let first = c.output();
+        let mut o = picks_the_hybrid();
+        o.retries = 1;
+        o.retry_group = Some(HYBRID);
+        let mut f = Fake::new(o);
+        let answer = f.on_bytes(&first);
+        feed(&mut c, &answer, 1 << 20).unwrap();
+        let second = c.output();
+        let shares = ClientHello::parse_message(&second[5..]).unwrap().key_shares.unwrap();
+        assert_eq!(shares.iter().map(|e| (e.group, e.key_exchange.len())).collect::<Vec<_>>(), [(HYBRID, 1216)]);
+        let answer = f.on_bytes(&second);
+        feed(&mut c, &answer, 1 << 20).unwrap();
+        f.on_bytes(&c.output());
+        assert_eq!(c.status(), Status::Connected { alpn: Some(b"h2".to_vec()) });
+        assert_eq!(f.client_finished, Some(true));
+        // After a request for the hybrid, the classical group is no longer one that was sent.
+        let mut c = asking();
+        let mut o = Opts::honest();
+        o.retries = 1;
+        o.retry_group = Some(HYBRID);
+        let mut f = Fake::new(o);
+        let failed = handshake_with(&mut c, &mut f, 1 << 20).unwrap_err();
+        assert_eq!(failed.alert.description, A::IllegalParameter);
+        assert!(failed.reason.contains("group that was not sent"), "{failed:?}");
+    }
+
+    /// The share that the fake answers the hello of `client()` with.
+    fn server_hybrid_share() -> Vec<u8> {
+        let out = client().output();
+        let hello = ClientHello::parse_message(&out[5..]).unwrap();
+        let share = hello.key_shares.unwrap().find(HYBRID).unwrap().key_exchange;
+        let (ciphertext, _) = mlkem768::encapsulate(share[..1184].try_into().unwrap(), &[0x43; 32]).unwrap();
+        [&ciphertext[..], &crypto::x25519::public_key(&[0x42; 32])].concat()
+    }
+
+    #[test]
+    fn a_hybrid_share_of_the_wrong_length_or_with_a_zero_x25519_half_is_illegal_parameter() {
+        let good = server_hybrid_share();
+        for n in [1, 32, 1088, 1119, 1121, 1216] {
+            let mut share = good.clone();
+            share.resize(n, 9);
+            let mut o = picks_the_hybrid();
+            o.share = Some(share);
+            assert_eq!(alert_of(o), A::IllegalParameter, "{n} bytes");
+        }
+        let mut share = good;
+        share[1088..].fill(0);
+        let mut o = picks_the_hybrid();
+        o.share = Some(share);
+        let failed = refusal(o);
+        assert_eq!(failed.alert.description, A::IllegalParameter);
+        assert!(failed.reason.contains("all zeros"), "{failed:?}");
+    }
+
+    /// A changed or misplaced half gives the client other keys: the server's first protected record does not open.
+    /// Nothing tells a changed ciphertext from a changed X25519 value.
+    #[test]
+    fn a_changed_hybrid_share_fails_at_the_first_protected_record() {
+        let good = server_hybrid_share();
+        let mut ciphertext = good.clone();
+        ciphertext[500] ^= 1;
+        let mut x25519 = good.clone();
+        x25519[1100] ^= 1;
+        let swapped = [&good[1088..], &good[..1088]].concat();
+        for (what, share) in [("ciphertext", ciphertext), ("X25519", x25519), ("swapped", swapped)] {
+            let mut o = picks_the_hybrid();
+            o.share = Some(share);
+            assert_eq!(alert_of(o), A::BadRecordMac, "{what}");
+        }
     }
 
     // ---------------------------------------------------------------------------
@@ -1179,7 +1312,7 @@ mod tests {
         let two = ClientHello::parse_message(&second[5..]).unwrap();
         let shares = two.key_shares.unwrap();
         assert_eq!(shares.iter().map(|e| (e.group, e.key_exchange.len())).collect::<Vec<_>>(), [(SECP256R1, 65)]);
-        assert_eq!(two.supported_groups.unwrap().iter().collect::<Vec<_>>(), [GROUP, SECP256R1]);
+        assert_eq!(two.supported_groups.unwrap().iter().collect::<Vec<_>>(), [HYBRID, GROUP, SECP256R1]);
         assert_eq!(two.cookie, Some(&[9, 8, 7][..]));
         let answer = f.on_bytes(&second);
         feed(&mut c, &answer, 1 << 20).unwrap();
@@ -1284,7 +1417,10 @@ mod tests {
 
     impl crate::connection::Random for Fixed {
         fn fill(&mut self, buf: &mut [u8]) -> Result<(), crate::connection::RandomError> {
-            buf.copy_from_slice(&self.0.pop_front().ok_or(crate::connection::RandomError)?);
+            // (the ML-KEM seed takes two)
+            for part in buf.chunks_mut(32) {
+                part.copy_from_slice(&self.0.pop_front().ok_or(crate::connection::RandomError)?);
+            }
             Ok(())
         }
     }
@@ -1296,7 +1432,7 @@ mod tests {
         let mut above = n;
         above[31] = 0x52;
         let good = [0x11u8; 32];
-        let random = Fixed([[1; 32], [2; 32], [3; 32], [0; 32], n, above, [0xff; 32], good].into());
+        let random = Fixed([[1; 32], [2; 32], [3; 32], [0; 32], n, above, [0xff; 32], good, [4; 32], [5; 32]].into());
         let config = Arc::new(harness::config(pinned()));
         let mut c = ClientConnection::new(config, Box::new(random)).unwrap();
         let out = c.output();
@@ -1306,7 +1442,7 @@ mod tests {
         // n - 1 is the largest that is taken.
         let mut below = n;
         below[31] = 0x50;
-        let random = Fixed([[1; 32], [2; 32], [3; 32], below].into());
+        let random = Fixed([[1; 32], [2; 32], [3; 32], below, [4; 32], [5; 32]].into());
         let mut c = ClientConnection::new(Arc::new(harness::config(pinned())), Box::new(random)).unwrap();
         let out = c.output();
         let hello = ClientHello::parse_message(&out[5..]).unwrap();
@@ -1319,13 +1455,13 @@ mod tests {
         // 64 candidates in a row that are not keys, and then a good one: the source counts as broken.
         let mut bytes = vec![[1; 32], [2; 32], [3; 32]];
         bytes.extend(std::iter::repeat([0u8; 32]).take(64));
-        bytes.push([0x11; 32]);
+        bytes.extend([[0x11; 32], [4; 32], [5; 32]]);
         let config = Arc::new(harness::config(pinned()));
         assert_eq!(ClientConnection::new(config, Box::new(Fixed(bytes.into()))).unwrap_err(), StartError::NoRandom);
         // 63 of them and a good one is still a key.
         let mut bytes = vec![[1; 32], [2; 32], [3; 32]];
         bytes.extend(std::iter::repeat([0u8; 32]).take(63));
-        bytes.push([0x11; 32]);
+        bytes.extend([[0x11; 32], [4; 32], [5; 32]]);
         let config = Arc::new(harness::config(pinned()));
         assert!(ClientConnection::new(config, Box::new(Fixed(bytes.into()))).is_ok());
     }
@@ -1334,10 +1470,11 @@ mod tests {
     fn a_failing_random_source_at_the_retry_ends_the_connection_with_internal_error() {
         // hello random, session id and the X25519 secret; the P-256 secret is not drawn when no share is sent,
         // and the retry needs one.
-        for group in [GROUP, SECP256R1] {
+        // For the hybrid, the X25519 key and then the ML-KEM seed: each may be the one that fails.
+        for (group, more) in [(GROUP, 0), (SECP256R1, 0), (HYBRID, 0), (HYBRID, 1), (HYBRID, 2)] {
             let mut config = harness::config(pinned());
             config.ask_for_retry = true;
-            let random = Fixed([[1; 32], [2; 32], [3; 32]].into());
+            let random = Fixed([[1; 32], [2; 32], [3; 32], [4; 32], [5; 32]].into_iter().take(3 + more).collect());
             let mut c = ClientConnection::new(Arc::new(config), Box::new(random)).unwrap();
             let first = c.output();
             let mut o = Opts::honest();
@@ -1707,5 +1844,83 @@ mod tests {
         let (write, read) = harness::secrets(&c).unwrap();
         assert_eq!(write[..], unhex(trace.client_application_traffic)[..]);
         assert_eq!(read[..], unhex(trace.server_application_traffic)[..]);
+    }
+
+    // ---------------------------------------------------------------------------
+    // A recorded session with OpenSSL in X25519MLKEM768: the known answer for the hybrid from a stranger.
+
+    /// The certificate of `openssl s_server` 3.5.10 (`-tls1_3 -groups X25519MLKEM768`), its P-256 point, what it sent
+    /// up to its Finished to the client of this module with the random bytes of `Scripted::new(77)`, and the two
+    /// secrets of its `-keylogfile`. To record them again, print these in `client_openssl::live`.
+    const CERT: &str = concat!(
+        "3082017e30820123a00302010202144beebc9da17c0d95d872b0e9b3094bfc5dc140e3300a06082a8648ce3d040302301431",
+        "12301006035504030c096c6f63616c686f7374301e170d3236313232353137353630305a170d323631323236313735363030",
+        "5a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004",
+        "cad62d72790f404e0451c4147cdcfef8642b296d8b5b5e49c3305125962f9ab07b521072229a4963f702c19e2d02fc3eb6bf",
+        "1e4532677d2518f20c113d409c8ea3533051301d0603551d0e041604145557d511819f705e94fb0c327da4cca11ae7942b30",
+        "1f0603551d230418301680145557d511819f705e94fb0c327da4cca11ae7942b300f0603551d130101ff040530030101ff30",
+        "0a06082a8648ce3d0403020349003046022100f0abd67afedab4146112a9fc2bdc80b0be7164d99640560712b100ef756e82",
+        "16022100a56250b4cfe62b3058061142bfb9bcfebeba5687210220755682d2932bed2d4d",
+    );
+    const POINT: &str = concat!(
+        "04cad62d72790f404e0451c4147cdcfef8642b296d8b5b5e49c3305125962f9ab07b521072229a4963f702c19e2d02fc3eb6",
+        "bf1e4532677d2518f20c113d409c8e",
+    );
+    const FLIGHT: &str = concat!(
+        "16030304ba020004b60303513eacf6411b270eec85b503c863687deb757a203e8be525fd73e8e672d6008e204f5051525354",
+        "55565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e130300046e002b000203040033046411ec04603416a39e38",
+        "c465f8b756a38230eaa38dfd54b6188c701c8aee6f216fd960b7764d206f2c360ea80908950b41ccdebfab0c1511b863c0ba",
+        "8b337fd14d68349439993fa6618ec511c0c53afa14f705a2f49cf0da0840259c5eed70d8f679e43b504066470969a9e8ddca",
+        "e88f74e4c9a1b3ec17afe8aff6647618df6c23ae9d46f92d2ba2560b7253048d23b9de34be922b53b776d3d217e792446399",
+        "f9b78d4752d244c75fb712fb86ba1af1de0363767517cf32672fdbb3d9f11b9a7b049ee38610cc78e1b4a736a6bdbe38181d",
+        "9ab78b29994d09f1297465dd2fabefb9747ada5139f2ebd69045cd22966b21ce23642ab5f8e7ddabb64fdb72fef344d5c9b3",
+        "7f033d71d49a798de5fe5564704efb184842e18233d4e398a8544b9851d02b43b933887e7f97d4f038bb5b81f650e29ea0cf",
+        "69204a99b43812206155575ecdeef631ea3267eb303674f8702afb2029680361f6f2aa12e69d96719f04ae23df011d1cafe9",
+        "0b16c64f9af48ef5b18f90804b7560fac8f620364405c198e72926f79e2d33175c3529a3245b3edc5356b4cd8a549296f91f",
+        "391e52951ce4749a7fa466e1a1ada0e03cb39cf5315f3e1e48d0c455fad2bd0d409ef2bafe0d8e29c2d7026217921d93b676",
+        "86536c5fe801b5e26a928a11646f60d2df302b999cd1ffc1bd9ff4a3d672ea500efc82598de8b98b73567d3c07c8e3726037",
+        "5c04ab9109be504dfd5e4b67edd13e17484248a5e2e600fb7ab8f85c4f99a6a1e2375c8d205ae8b06385df8cbd8a9a4f650f",
+        "8f61777fdff990a9756070ccbd6e37c4330c67ce7248ef33a93101038f842a524a24777e0015cc9a30090d41bbe34ac2599d",
+        "8236195726c69491130894a50d80b652ec06c31eed06e815a60230cd3d94cef998f0a4fbae1e3c70d72d108f0a541b81b93a",
+        "7e35bc742f0ddcda17410c96709862c53a2e2710acfe6db3308dcdc823def8be705443a875e280eec79a5cce9252d6222d1b",
+        "0e3903792535055b1094052220435b83eb7fbeac2d1083cedba1a7ef166f67168ad991453b6c2e4f690187c6a7616ded7ebf",
+        "82b4a6821b625120ded0810ab45776fc97eb5df631adecb916d49701150c22c2de7e9561dc59cf92bb5792d4920735899490",
+        "08fbdc86e1f28e605edf1ce02d664ad03749e53a73dd7a4b803a3f47c94dd9fd6cc32510f71a4816d82f6096728b69b795cd",
+        "714f9f3a896c933add853e6c978f517355ff19989cc0c303dfa1a15e517c9bde8019075c28ba78c8fa5772e07f53e9d80977",
+        "026534fcb03a4bf5542801da7326b1e9c4ea8effe2dae66a5e25322bea11a38d00b492f8351798dbd6f1f46975a641d446cf",
+        "da24d3685716684eec98fb9b7cbe47795b07abd49942bc9cb113ca8cfd7a564057fe263fbf9627ff859106f27814b9c588be",
+        "bb0a95fd87c2e1216c3948c55f50400618ff96a43b9de4ff9326f9d091d5f4f2047f0ee6db1cb535cf2b31a6cd67e3aa516a",
+        "5ccef7f9e1ee3259d4b88d951de132b2a3e483f3890f565d688d67d752d6303b4c480643d52bb841e1c828005a850b19e1af",
+        "487b2397b6e500216e7cd11077ea7d14030300010117030300201027bc8edc966d29db32e36e60104741ce7974eda95625fb",
+        "cbeb004771a2331d17030301a0a5f21304084d5b68038b4992ffb8d8ecebb789bdfd5418308696a74f6b874843893944da28",
+        "6f540c517d2f0bbbdf1a23074d91dd8314b1e512da401322d5201097ae669fb1958fbd508d2325bef3f22dab8a81e70e5cfd",
+        "a600d6bcec1a94652b17ac9c50f15594a224959f17a9004f8ab574fa504514036927787fa205e1d5c6f3fb547c692b9f247e",
+        "83cf0805a9c653334dd32946d18cca2fc3195e6a5646ddc39b0320955a54937b09bf2fbd2672c06624cd4167891c1191b54b",
+        "75e2512e1f74652cba653ae7b8d85ccbba7834aacddd94f8656aea6afc7792fd4b44f856a93c51eb2582ee4be44884c23c00",
+        "b7e95673aeefd68d218cc13a4aa3c58189f7d958f2c3bb7cd49e23dedb3cb7879590fd9fa19c3423eafe7076dd334e839f3a",
+        "686b0bd6826efc2f8ec606e27b09162e1012cb9377987ce0e8c5e5048827e99ae59cb59679bcd90fef3af2d788ba87e3fe4e",
+        "5946373ac0075baad44d84669054db2f6d3a5c865284abda065602af1ee7b84d849756ca964fccfd67562d5256cd2afe07bc",
+        "da2ea90df12b914067e7a2eb67f6ce33fdaa59e20330d830030e3416f4170303005f8d892e68e444098ed5c5544812195175",
+        "0357627ee462e693385fdf470a8203ae3c76c15581f398c6061fbb9f405438556ff9b3511cf352431b16fd3544d582e7a485",
+        "bb0528dc66c659103962b440fe328f68b28ac4a24729b43df0047537a8170303003586b78c933a6926bb14386a78026edd93",
+        "2e7ae1bf48fbde21aadc6ab79320e3f3d60a825f6aa521a81ece450fe20f62e3a757029aa5",
+    );
+    const CLIENT_SECRET: &str = concat!(
+        "e453a82b36cde2e155b04449f3af2553c003e20252457361cb624741cf7da211",
+    );
+    const SERVER_SECRET: &str = concat!(
+        "857feb7d30988f0624e8afaad023cc0466dca4ec2c4548a516390adae8e8f49b",
+    );
+
+    #[test]
+    fn a_recorded_hybrid_session_of_openssl_gives_the_secrets_of_its_key_log() {
+        let key = crypto::p256::VerifyingKey::from_bytes(&unhex(POINT)).unwrap();
+        let config = harness::config_for("localhost", Box::new(Pinned { leaf: unhex(CERT), key }));
+        let mut c = ClientConnection::new(Arc::new(config), Box::new(Scripted::new(77))).unwrap();
+        c.output();
+        feed(&mut c, &unhex(FLIGHT), 1 << 20).unwrap();
+        assert_eq!(c.status(), Status::Connected { alpn: Some(b"h2".to_vec()) });
+        let (ours, theirs) = harness::secrets(&c).unwrap();
+        assert_eq!((ours.to_vec(), theirs.to_vec()), (unhex(CLIENT_SECRET), unhex(SERVER_SECRET)));
     }
 }

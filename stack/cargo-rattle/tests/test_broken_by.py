@@ -115,6 +115,27 @@ class Reading(unittest.TestCase):
             self.assertEqual([(n, v) for _, n, _, v in values], wanted)
             self.assertIn("did not read", caveat)
 
+    def test_take_can_wrap_in_the_values_or_at_the_colon(self):
+        # preview 3, c04-clamp and c05-withdraw. A break at the colon leaves no colon.
+        for notes, wanted in [
+            (["Take `known.args.lo` = `1`, `known.args.hi` = `2`",
+              "`known.args.x` = `0`, `known.if-x-lo.value` = `2`: the hypotheses hold, and the goal fails, since",
+              "`known.args.other` = `9` does not hold"],
+             [("lo", 1), ("hi", 2), ("x", 0), ("value", 2)]),
+            (["Take `known.args.balance.new` = `0`, `known.args.balance.old` = `0`, `known.args.amount` = `1`",
+              "the hypotheses hold, and the goal fails, since `known.args.other` = `9` does not hold"],
+             [("balance.new", 0), ("balance.old", 0), ("amount", 1)]),
+        ]:
+            with self.subTest(notes=notes):
+                values, _, _ = cargo_rattle._bb_read(notes)
+                self.assertEqual([(n, v) for _, n, _, v in values], wanted)
+
+    def test_take_without_a_failure_is_not_evidence(self):
+        take = "Take `known.args.x` = `3`"
+        self.assertEqual(cargo_rattle._bb_read([take, "the hypotheses hold"]), (None, None, False))
+        values, _, _ = cargo_rattle._bb_read([take, "All of that holds, and the goal fails, at `known.args.y` = 4"])
+        self.assertEqual([(n, v) for _, n, _, v in values], [("y", 4)])
+
     def test_names_that_have_no_name_of_the_users_are_dropped(self):
         name = cargo_rattle._bb_name
         self.assertEqual(name("known.args.a"), ("arg", "a"))

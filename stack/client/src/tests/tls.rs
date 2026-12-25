@@ -1,9 +1,11 @@
 //! `https://` and `wss://` against a live `openssl s_server`, over loopback, with a test CA that each test makes
 //! with `openssl req` and `openssl x509` and throws away.
 //!
-//! What the client offers today is ChaCha20-Poly1305 with X25519 or P-256 key exchange, so the server is started with
-//! the suite and one group (`-ciphersuites TLS_CHACHA20_POLY1305_SHA256 -groups X25519`); AES-GCM is not here yet. Where `openssl` is not installed (or is not OpenSSL 3.0 or newer) a
-//! test prints why and passes: a skip, not a check. The tests need to start a process, which Rattle's `std` cannot,
+//! What the client offers today is ChaCha20-Poly1305 with X25519MLKEM768, X25519 or P-256 key exchange. The server is
+//! started with the suite and one classical group, as a server without the post-quantum one (`-ciphersuites
+//! TLS_CHACHA20_POLY1305_SHA256 -groups X25519`); AES-GCM is not here yet. Where `openssl` is not installed (or is not
+//! OpenSSL 3.0 or newer) a test prints why and passes: a skip, not a check. The tests need to start a process, which
+//! Rattle's `std` cannot,
 //! so they are built only where a panic unwinds (as the live tests of `tls`), and only on Unix, for the socket
 //! that the server listens on.
 //!
@@ -520,7 +522,14 @@ fn nothing_of_the_request_is_sent_to_a_server_that_was_refused() {
     let seen = proxy.finish();
     // Only the ClientHello and the client's alert went to the server.
     assert!(!seen.from_client.windows(marker.len()).any(|w| w == marker.as_bytes()));
-    assert!(seen.from_client.len() < 1024, "{} bytes from the client", seen.from_client.len());
+    assert_hello_and_an_alert_only(&seen.from_client);
+}
+
+/// The first record is the ClientHello (about 1.5 KB with the two key shares). After it there is room for the client's
+/// alert, and not for a request.
+fn assert_hello_and_an_alert_only(sent: &[u8]) {
+    let hello = 5 + usize::from(u16::from_be_bytes([sent[3], sent[4]]));
+    assert!(sent.len() < hello + 64, "{} bytes after the ClientHello", sent.len() - hello);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -813,5 +822,5 @@ fn a_wss_server_with_the_wrong_certificate_is_refused_before_the_upgrade_request
         Ok(_) => panic!("connected to a server whose certificate is for another name"),
     };
     assert_eq!(refusal(&error).1, "the certificate is not valid for the name that was asked for");
-    assert!(proxy.finish().from_client.len() < 1024);
+    assert_hello_and_an_alert_only(&proxy.finish().from_client);
 }

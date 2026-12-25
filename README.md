@@ -1,19 +1,19 @@
-<h1 align="center"><a href="https://rattle-foundation.github.io/"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg"><img src="docs/images/logo.svg" width="260" alt="Rattle"></picture></a></h1>
+<h1 align="center"><a href="https://rattlefoundation.org/"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg"><img src="docs/images/logo.svg" width="260" alt="Rattle"></picture></a></h1>
 
 <p align="center">Write it like Rust. Prove that it works.</p>
 
 <p align="center">
   <a href="#get-started"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/button-start-dark.svg"><img src="docs/images/readme/button-start-light.svg" height="36" alt="Get started"></picture></a>
-  <a href="rattle/docs/GUIDE.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/button-guide-dark.svg"><img src="docs/images/readme/button-guide-light.svg" height="36" alt="Guide"></picture></a>
-  <a href="antt/docs/first-proof.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/button-proof-dark.svg"><img src="docs/images/readme/button-proof-light.svg" height="36" alt="First proof"></picture></a>
+  <a href="https://docs.rattlefoundation.org/docs/guide"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/button-guide-dark.svg"><img src="docs/images/readme/button-guide-light.svg" height="36" alt="Guide"></picture></a>
+  <a href="https://docs.rattlefoundation.org/docs/first-proof"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/button-proof-dark.svg"><img src="docs/images/readme/button-proof-light.svg" height="36" alt="First proof"></picture></a>
   <a href="#platform-support"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/button-platforms-dark.svg"><img src="docs/images/readme/button-platforms-light.svg" height="36" alt="Platforms"></picture></a>
   <a href="#roadmap"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/button-roadmap-dark.svg"><img src="docs/images/readme/button-roadmap-light.svg" height="36" alt="Roadmap"></picture></a>
   <a href="https://discord.gg/AAUDYuWYb2"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/button-discord-dark.svg"><img src="docs/images/readme/button-discord-light.svg" height="36" alt="Discord"></picture></a>
 </p>
 
-Rattle is a language that looks like Rust and lets you prove what a function promises, for every input. This project is a group of volunteers, not a registered foundation, and everyone can contribute. New here? [The website](https://rattle-foundation.github.io/) shows in a minute what it is about.
+Rattle is a language that looks like Rust and lets you prove what a function promises, for every input. This project is a group of volunteers, not a registered foundation, and everyone can contribute. New here? [The website](https://rattlefoundation.org/) shows in a minute what it is about, and [the documentation](https://docs.rattlefoundation.org/) has the guide and the reference in one place.
 
-> **Where this comes from.** Anthropic created [Rattle](https://github.com/anthropics/rattle) and released it under Apache 2.0. This project continues it with a direction of its own: the core first. It carries on work from [Open Rattle](https://github.com/openrattleorg/rattle), a community fork where [@AlxcBTW](https://github.com/AlxcBTW), who leads this project, was the second most active contributor, with 233 merged pull requests. Thank you to everyone whose work is in this history. Neither Anthropic nor Open Rattle is affiliated with this project or endorses it. There is no token and no coin.
+> **Where this comes from.** Anthropic created [Rattle](https://github.com/anthropics/rattle) and released it under Apache 2.0. This project continues it with a direction of its own: the core first. It carries on work from [Open Rattle](https://github.com/openrattleorg/rattle), a community fork where [@AlxcBTW](https://github.com/AlxcBTW), who leads this project, was the second most active contributor, with 233 merged pull requests. Thank you to everyone whose work is in this history. Neither Anthropic nor Open Rattle is affiliated with this project or endorses it. The Rattle Foundation has no token.
 
 <p>
 <picture>
@@ -42,12 +42,12 @@ Rattle is a language that looks like Rust and lets you prove what a function pro
 On Linux with an x86-64 processor (AVX2) and Python 3.11 or newer:
 
 ```sh
-curl -fsSL https://rattle-foundation.github.io/install.sh | sh
+curl -fsSL https://rattlefoundation.org/install.sh | sh
 . ~/.rattle/env
 cargo-rattle new hello && cd hello && cargo-rattle run && cargo-rattle prove
 ```
 
-The script checks the SHA-256 of the download and unpacks it in your home folder, without root. [By hand](https://rattle-foundation.github.io/install/#by-hand) works too, and so do [Homebrew](https://brew.sh) and Docker:
+The script checks the SHA-256 of the download and unpacks it in your home folder, without root. [By hand](https://rattlefoundation.org/install/#by-hand) works too, and so do [Homebrew](https://brew.sh) and Docker:
 
 ```sh
 brew install rattle-foundation/tap/rattle
@@ -56,7 +56,7 @@ docker run --rm ghcr.io/rattle-foundation/rattle:light cargo-rattle --version
 
 [How to use the images](https://github.com/rattle-foundation/containers) shows the way to a proof in a container and in GitHub Actions.
 
-Then write [your first proof](rattle/docs/FIRST-PROOF.md). The preview is early and nobody has audited it, so use it only on code that you trust.
+Then write [your first proof](https://docs.rattlefoundation.org/docs/first-proof). The preview is early and nobody has audited it, so use it only on code that you trust.
 
 For more practice, [Proofs All the Way Down](https://proofsallthewaydown.com/) by Justin Leitgeb is an independent book with exercises, solutions and proofs you can try in your browser.
 
@@ -68,7 +68,7 @@ For more practice, [Proofs All the Way Down](https://proofsallthewaydown.com/) b
 In PowerShell, with Python 3.11 or newer. Programs build and run on Windows, but nothing is proved there yet.
 
 ```powershell
-irm https://rattle-foundation.github.io/install.ps1 | iex
+irm https://rattlefoundation.org/install.ps1 | iex
 cargo-rattle new hello; cd hello; cargo-rattle run
 ```
 
@@ -253,6 +253,10 @@ Projects by other people that we build with, test for, or learn from. Each keeps
 | [maraca](https://github.com/apenugon/maraca) | A package manager and [registry](https://maraca.dev) with more than 600 packages | One package format, so that `cargo rattle` can use its packages |
 | [Couplet](https://github.com/notrabbits/rattle-couplet) | Finds contracts that say too little, and shows two answers that both pass | Trying it on the contracts of our library |
 | [roscopeco's ARM64 backend](https://github.com/roscopeco/rattle) | Native ARM64 for the Mac, aiming at a full proof | Using its hardware tests to check our ARM64 model against a real processor |
+| [Cascabel](https://github.com/jsl/cascabel) | A web framework with proved contracts in its core | Building it with our previews, to see that a real application keeps working |
+| [merm](https://github.com/apenugon/merm) | Turns Mermaid diagrams into SVG, as one program that is proved free of out-of-bounds accesses and integer overflows | Building and proving it with our previews |
+| [sidewinder](https://github.com/BrianBland/sidewinder) | A node and block builder for the Base network, experimental and unaudited | Building it with our previews, and closing the gaps in the compiler that it runs into |
+| [saadfikri's VS Code extension](https://github.com/saadfikri/rattle-mac) | Rattle in the editor, with its own language server | Bringing it together with [ours](https://github.com/rattle-foundation/vscode-rattle); saadfikri owns the language server |
 
 You build something with Rattle, or for it? [Open an issue](https://github.com/rattle-foundation/rattle/issues/new) or say hello on [Discord](https://discord.gg/AAUDYuWYb2).
 

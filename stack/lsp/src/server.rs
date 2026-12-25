@@ -324,15 +324,32 @@ impl Server {
         let secs = ended.took.as_secs_f64();
         let log = |text: &str| notification("window/logMessage", object([("type", number(3)), ("message", string(text))]));
         let mut messages = Vec::new();
-        let verdict = report.end.as_ref().map(|(verdict, _)| verdict.as_str());
         if report.skipped > 0 {
             let text = format!("{} lines of the proof run were not read: they are not of version 1 of the format, or not known.", report.skipped);
             messages.push(log(&text));
         }
         let (mut now, mut shown, mut said) = (HashMap::<String, Vec<Value>>::new(), Vec::new(), Vec::new());
+        let verdict = report.end.unwrap_or_else(|| goals::Verdict::Other("the run ended without its last line".to_owned()));
         match verdict {
-            Some("proved") => messages.push(log(&format!("The proof run ended: everything is proved ({secs:.1}s)."))),
-            Some("refused") => {
+            goals::Verdict::Proved { assumed, may_lack, alone } => {
+                let what = if assumed.is_empty() { "proved" } else { "proved up to assumptions" };
+                let mut text = format!("The proof run ended: {what} ({secs:.1}s).");
+                if !assumed.is_empty() {
+                    text.push_str(" Foreign functions taken on trust: ");
+                    text.push_str(&assumed.join(", "));
+                    text.push('.');
+                }
+                if may_lack {
+                    text.push_str(" The report may omit foreign functions whose contracts are taken on trust.");
+                }
+                if !alone.is_empty() {
+                    text.push_str(" Libraries proved alone: ");
+                    text.push_str(&alone.join(", "));
+                    text.push_str(". Some checks run only on a whole program.");
+                }
+                messages.push(log(&text));
+            }
+            goals::Verdict::Refused => {
                 for goal in &report.goals {
                     match self.place_of(&goal.file, goal.line, goal.column) {
                         Some((path, uri, range, line)) => {
@@ -360,13 +377,8 @@ impl Server {
                 }
                 messages.push(log(&format!("The proof run ended: {} open goals ({secs:.1}s).", report.goals.len())));
             }
-            _ => {
+            goals::Verdict::Other(why) => {
                 // It did not say what is proved or not, so what was shown is gone and says nothing.
-                let why = match &report.end {
-                    Some((verdict, Some(why))) => format!("the run says {verdict}: {why}"),
-                    Some((verdict, None)) => format!("the run says {verdict}"),
-                    None => "the run ended without its last line".to_owned(),
-                };
                 let tail: String = ended.said.chars().rev().take(MAX_LOGGED).collect::<Vec<_>>().into_iter().rev().collect();
                 messages.push(shown_message(2, &format!("The proof run did not tell what is proved: {why}.")));
                 messages.push(log(&format!("{}\n{tail}", why)));

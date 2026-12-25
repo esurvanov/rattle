@@ -45,21 +45,21 @@ CONTROLS = [
                    "test_the_postgres_rule_and_the_quiet_stack_rule_meet_without_taking_from_each_other")),
     (WF, '      - name: The proof about the first PostgreSQL message checks\n        run: ./target/release/antt check --no-cache ../stack/postgres/src/framing/src\n', "",
      "test_plan", "test_the_antt_job_checks_the_framing_proof_with_the_checker_it_built"),
-    # A change of the base branch starts the checks again, and a pull request that is not turned to the default branch is red.
-    (WF, 'types: [opened, synchronize, reopened, ready_for_review, edited]', 'types: [opened, synchronize, reopened, ready_for_review]',
-     "test_workflow_rules", 'test_a_change_of_the_base_starts_the_checks_again'),
-    (WF, "    if: ${{ github.event.action != 'edited' || github.event.changes.base != null }}\n    runs-on", '    runs-on',
-     "test_workflow_rules", 'test_a_change_of_the_base_starts_the_checks_again'),
-    (WF, "  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base != null) }}", "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
-     "test_workflow_rules", 'test_an_edit_of_the_title_cancels_no_run_and_a_change_of_the_base_replaces_the_older_one'),
-    (WF, "|| github.event_name == 'pull_request' && format('edit-{0}', github.run_id)", '',
-     "test_workflow_rules", 'test_an_edit_of_the_title_cancels_no_run_and_a_change_of_the_base_replaces_the_older_one'),
+    # A required check is judged by the newest run of its workflow: no run may leave it out (#549 stayed blocked after edits).
+    (WF, 'types: [opened, synchronize, reopened, ready_for_review]', 'types: [opened, synchronize, reopened, ready_for_review, edited]',
+     "test_workflow_rules", 'test_ci_does_not_run_on_an_edit_and_runs_again_on_a_reopen'),
+    (WF, 'types: [opened, synchronize, reopened, ready_for_review]', 'types: [opened, synchronize, ready_for_review]',
+     "test_workflow_rules", 'test_ci_does_not_run_on_an_edit_and_runs_again_on_a_reopen'),
+    (WF, "    name: ci-ok\n", "    name: ${{ github.event.action == 'edited' && 'ci-edit' || 'ci-ok' }}\n",
+     "test_workflow_rules", 'test_every_run_of_a_required_checks_workflow_makes_the_check'),
+    (WF, "    if: ${{ always() }}\n    needs: [plan, stage1-repo", "    if: ${{ always() && github.event.action != 'edited' }}\n    needs: [plan, stage1-repo",
+     "test_workflow_rules", 'test_every_run_of_a_required_checks_workflow_makes_the_check'),
+    ('.github/workflows/description.yml', "    name: description\n    runs-on", "    name: description\n    if: ${{ github.event.action != 'edited' }}\n    runs-on",
+     "test_workflow_rules", 'test_every_run_of_a_required_checks_workflow_makes_the_check'),
+    (WF, "        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref != github.event.repository.default_branch }}", "        if: ${{ github.event_name == 'pull_request' && false }}",
+     "test_workflow_rules", 'test_the_gate_is_red_for_a_base_that_is_not_the_default'),
     (WF, "    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && github.event_name != 'merge_group' && fromJSON(needs.plan.outputs.plan).lean[0]", "    if: ${{ !cancelled() && !failure() && github.event_name != 'merge_group' && fromJSON(needs.plan.outputs.plan).lean[0]",
      "test_workflow_rules", 'test_a_job_that_runs_when_another_was_skipped_still_needs_the_plan_to_have_run'),
-    (WF, "    name: ${{ github.event.action == 'edited' && github.event.changes.base == null && 'ci-edit' || 'ci-ok' }}", '    name: ci-ok',
-     "test_workflow_rules", 'test_the_gate_is_not_made_by_an_edit_of_the_text_and_is_red_for_a_base_that_is_not_the_default'),
-    (WF, "        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref != github.event.repository.default_branch }}", "        if: ${{ github.event_name == 'pull_request' && false }}",
-     "test_workflow_rules", 'test_the_gate_is_not_made_by_an_edit_of_the_text_and_is_red_for_a_base_that_is_not_the_default'),
     # A compiler out of the cache is used only if main published its sum.
     ('.github/workflows/ci.yml', '      fresh: ${{ steps.said.outputs.fresh }}', '      fresh: ${{ steps.look.outputs.cache-hit }}',
      'test_workflow_rules', 'test_the_stamp_calls_an_entry_fresh_only_if_main_published_a_sum_for_it'),
@@ -422,7 +422,7 @@ CONTROLS = [
      "test_workflow_rules", "test_a_checkout_that_keeps_the_token_is_refused"),
     # --- ci.yml
     # ci-ok stops reporting when a job failed.
-    (WF, "    if: ${{ always() && (github.event.action != 'edited' || github.event.changes.base != null) }}\n    needs: [plan, stage1-repo", "    needs: [plan, stage1-repo",
+    (WF, "    if: ${{ always() }}\n    needs: [plan, stage1-repo", "    needs: [plan, stage1-repo",
      "test_plan", "test_ci_ok_runs_even_when_a_job_failed_or_was_cancelled"),
     # ci-ok forgets a job.
     (WF, ", landing, macos]\n    runs-on: ubuntu-latest\n    timeout-minutes: 5", ", landing]\n    runs-on: ubuntu-latest\n    timeout-minutes: 5",

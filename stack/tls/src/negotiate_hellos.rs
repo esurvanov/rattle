@@ -5,32 +5,54 @@
 #[cfg(test)]
 mod tests {
     use crate::builder::{Hello, X25519};
+    use crate::client_hello::ClientHello;
     use crate::extension::{self, types};
     use crate::negotiate::harness::*;
+    use crate::negotiate::{first_hello, Outcome, Policy};
     use crate::rfc8448::ITEMS;
     use crate::testing::unhex;
     use crate::AlertDescription as A;
+    use crypto::mlkem768;
 
     #[test]
     fn the_hellos_of_openssl_and_curl_are_answered_and_none_is_refused() {
         let hellos = real_hellos();
         assert!(hellos.len() >= 11, "{}", hellos.len());
+        let mut hybrid = 0;
         for (name, message) in &hellos {
             let answer = first_of(message, &[b"h2", b"http/1.1"]).unwrap_or_else(|a| panic!("{name}: {a:?}"));
-            // Those that have a share for X25519 proceed, and the one that only has a P-256 share is asked
-            // for another (and so is the second hello of OpenSSL's own retry, which has only that share).
+            // Those that list X25519MLKEM768 sent a share for it and get the hybrid. Of the rest, those that
+            // have a share for X25519 proceed, and the one that only has a P-256 share is asked for another (and
+            // so is the second hello of OpenSSL's own retry, which has only that share).
+            let parsed = ClientHello::parse_message(message).unwrap();
+            let listed = parsed.supported_groups.unwrap().contains(0x11ec);
             let retry = matches!(*name, "openssl-p256-then-x25519" | "openssl-retry-5");
             assert_eq!(matches!(answer, Out::Retry(0x001d)), retry, "{name}: {answer:?}");
+            assert_eq!(matches!(answer, Out::Hybrid { .. }), listed, "{name}: {answer:?}");
+            if listed {
+                hybrid += 1;
+                // A key that a real program made passes the check of FIPS 203.
+                let share = parsed.key_shares.unwrap().find(0x11ec).unwrap().key_exchange;
+                let key = share[..mlkem768::ENCAPSULATION_KEY_LEN].try_into().unwrap();
+                assert!(mlkem768::encapsulate(key, &[3; 32]).is_some(), "{name}");
+            }
         }
+        assert!(hybrid >= 2, "{hybrid}");
         // What the programs were told is what is answered.
         let named = |n: &str| hellos.iter().find(|h| h.0 == n).unwrap().1.clone();
-        let sni_alpn = first_of(&named("openssl-sni-alpn"), &[b"h2", b"http/1.1"]).unwrap();
-        let Out::Proceed { alpn, name, .. } = &sni_alpn else { panic!("{sni_alpn:?}") };
-        assert_eq!((alpn.as_deref(), name.as_deref()), (Some(&b"h2"[..]), Some("example.com")));
-        let http1 = first_of(&named("curl-http1.1"), &[b"h2", b"http/1.1"]).unwrap();
-        assert!(matches!(&http1, Out::Proceed { alpn: Some(a), .. } if a == b"http/1.1"));
-        let plain = first_of(&named("openssl-default"), &[b"h2", b"http/1.1"]).unwrap();
-        assert!(matches!(&plain, Out::Proceed { alpn: None, name: None, .. }), "no ALPN in, none out: {plain:?}");
+        // (the harness's answer holds the names for X25519 only, so ask `negotiate` itself)
+        let answered = |n: &str| {
+            let message = named(n);
+            let hello = ClientHello::parse_message(&message).unwrap();
+            let ours = policy(&[b"h2", b"http/1.1"]);
+            match first_hello(&hello, &Policy { alpn: &ours, signature_algorithm: SIGN }).unwrap() {
+                Outcome::Proceed(c) => (c.alpn.map(<[u8]>::to_vec), c.server_name.map(String::from)),
+                Outcome::Retry(group) => panic!("{n}: {group}"),
+            }
+        };
+        assert_eq!(answered("openssl-sni-alpn"), (Some(b"h2".to_vec()), Some("example.com".to_string())));
+        assert_eq!(answered("curl-http1.1").0, Some(b"http/1.1".to_vec()));
+        assert_eq!(answered("openssl-default"), (None, None), "no ALPN in, none out");
     }
 
     #[test]
