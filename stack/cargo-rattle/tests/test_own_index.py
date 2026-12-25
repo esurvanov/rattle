@@ -64,7 +64,7 @@ class OurOwnPlaces(unittest.TestCase):
         text = (TOOL / "cargo-rattle").read_text(encoding="utf-8")
         hosts = set(re.findall(r"https://([A-Za-z0-9.-]+)", text))
         allowed = {"github.com", "raw.githubusercontent.com", "example.org", "index.example.org",
-                   "rattle-foundation.github.io"}  # the last is the project's own page, where the installer is
+                   "rattlefoundation.org"}  # the last is the project's own page, where the installer is
         # maraca.dev (and any other address of KNOWN_INDEXES) is an index that somebody else runs. It
         # is only ever used when a person names it (test_known_indexes.py): no command has it for a default.
         allowed |= {urllib.parse.urlsplit(address).hostname

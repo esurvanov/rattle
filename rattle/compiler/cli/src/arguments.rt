@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified by the Open Rattle contributors, 2026.
 
 //! The command line.
 
@@ -143,6 +144,9 @@ code, inlines small functions and allocates registers, and compiles quickly:
   --notes          name each function that a pass gave up on, as -O3 does but for a library crate
   -O3              run every pass, for a release
   --profile FILE   with -O3, what ran when the program was last measured
+  --opt-functions COUNT  with build -O3, for finding a fault: the MIR optimizer treats only the
+                   functions whose hash, one of 1048576, is below COUNT, and --notes names the last
+  --opt-passes COUNT  with --opt-functions, how many kinds of step the last one gets
   --whole-program  with -O3, optimize all the crates as one; object then takes every crate's bodies
   --no-fallback    with -O3, or for a verdict, fail if the first try fails, and don't try with less
   --baseline       use only the baseline generator, for bootstrapping and testing the compiler;
@@ -300,6 +304,8 @@ pub struct Arguments<'a> {
     pub bodies: Vec<&'a str>,
     level: Option<Level>,
     pub fuel: Option<u32>,
+    pub opt_functions: Option<u64>,
+    pub opt_passes: Option<u32>,
     pub is_whole_program: bool,
     pub limits: CompilationConfig,
     stack_size: u64,
@@ -373,6 +379,8 @@ impl<'a> Arguments<'a> {
             bodies: Vec::new(),
             level: None,
             fuel: None,
+            opt_functions: None,
+            opt_passes: None,
             is_whole_program: false,
             limits: CompilationConfig::default(),
             stack_size: limits::DEFAULT_STACK_BYTES,
@@ -467,6 +475,7 @@ impl<'a> Arguments<'a> {
         arguments.check_incremental()?;
         arguments.check_debug_info()?;
         arguments.check_level()?;
+        arguments.check_opt_limits()?;
         if arguments.export_output.is_some() && !matches!(arguments.step, Step::Bodies) {
             return Err(String::from("error: only `bodies` takes `--export-output`"));
         }
@@ -800,6 +809,22 @@ impl<'a> Arguments<'a> {
         Ok(())
     }
 
+    /// Only a `build` for Linux takes its MIR optimizer's budget from the command line.
+    fn check_opt_limits(&self) -> Result<(), String> {
+        if self.opt_passes.is_some() && self.opt_functions.is_none() {
+            return Err(String::from("error: `--opt-passes` needs `--opt-functions`"));
+        }
+        let is_taken = matches!(self.step, Step::Build)
+            && matches!(self.level(), Level::O3)
+            && !self.is_windows;
+        if self.opt_functions.is_some() && !is_taken {
+            return Err(String::from(
+                "error: only `build -O3` for Linux takes `--opt-functions`",
+            ));
+        }
+        Ok(())
+    }
+
     fn check_image(&self) -> Result<(), String> {
         // A Windows `build` links in the same process as a `link` does, so it takes the DLL that the program's
         // foreign calls name (`rattle` itself calls the host's functions).
@@ -962,6 +987,8 @@ impl<'a> Arguments<'a> {
             "--bodies" => self.bodies.push(value),
             "--profile" => self.profile = Some(value),
             "--fuel" => self.fuel = Some(parse_fuel(value)?),
+            "--opt-functions" => self.opt_functions = Some(parse_amount(value)?),
+            "--opt-passes" => self.opt_passes = Some(parse_limit(value)?),
             "--max-type-depth" => self.limits = CompilationConfig::new(parse_limit(value)?),
             "--search-depth" => self.search_depth = parse_limit(value)?,
             "--stack-size" => self.stack_size = parse_stack_size(value)?,

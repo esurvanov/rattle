@@ -23,6 +23,18 @@ fn main() {
         "remove" => bytes.remove(2),
         "sum" => [bytes[0], 255].iter().sum(),
         "unwrap" => way.parse().unwrap(),
+        "wide_add" => (u128::MAX + u128::from(bytes[0])) as u8,
+        "wide_assign" => {
+            let mut wide = i128::from(bytes[1]);
+            wide -= i128::MIN;
+            wide as u8
+        }
+        "wide_divide" => (1 / u128::from(bytes[1])) as u8,
+        "wide_multiply" => (i128::MAX * i128::from(bytes[0] + 1)) as u8,
+        "wide_negate" => -(i128::MIN + i128::from(bytes[1])) as u8,
+        "wide_remainder" => (1 % i128::from(bytes[1])) as u8,
+        "wide_shift" => (1u128 << (127 + bytes[0])) as u8,
+        "wide_subtract" => (u128::from(bytes[1]) - u128::from(bytes[0])) as u8,
         "within" => {
             bytes.copy_within(..=2, 0);
             0

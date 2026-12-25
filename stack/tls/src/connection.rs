@@ -1,6 +1,6 @@
 //! The server side of one TLS 1.3 connection (RFC 9846) with `TLS_CHACHA20_POLY1305_SHA256` or
-//! `TLS_AES_128_GCM_SHA256` (the order and the reasons: [`negotiate`](crate::negotiate)), X25519 and one
-//! signature key, as a state machine: bytes in, bytes out, application data both ways. No socket, no clock, no
+//! `TLS_AES_128_GCM_SHA256`, X25519MLKEM768 or X25519 key exchange (the order and the reasons:
+//! [`negotiate`](crate::negotiate)) and one signature key, as a state machine: bytes in, bytes out, application data both ways. No socket, no clock, no
 //! randomness of its own: the caller gives bytes and a [`Random`], and the key signs through a [`Signer`].
 //!
 //! ```text
@@ -11,7 +11,7 @@
 //! # States
 //!
 //! `Start` (a `ClientHello` may come) -> `WaitFinished` (our flight is written; the client's `Finished` may come)
-//! or, for a hello without a share for X25519, -> `RetryWait` (a HelloRetryRequest is written; the second
+//! or, for a hello without a share for the group that is taken, -> `RetryWait` (a HelloRetryRequest is written; the second
 //! `ClientHello` may come) -> `WaitFinished`; then `Connected` (application data); `Failed` from anywhere. The
 //! flight (ServerHello, the dummy `change_cipher_spec` of Appendix E.4 if the client's session id was not empty
 //! and none was written after a HelloRetryRequest, EncryptedExtensions, Certificate, CertificateVerify,
@@ -70,12 +70,12 @@
 //!   `limits.write_queue` (2^16), so that a peer that only sends records that we answer cannot make us queue
 //!   without bound. A record that is being taken may pass the limit by at most 2^14.
 //! * `write` takes only what fits under `limits.write_queue` and says how many bytes; none before `Connected`.
-//! * The flight is under 2^16 + 1 KB for a chain of at most 2^16 - 1 bytes (the chain is the caller's: it is
+//! * The flight is under 2^16 + 2.5 KB for a chain of at most 2^16 - 1 bytes (the chain is the caller's: it is
 //!   written as it is, and a longer one only makes a longer flight).
 //! * Every sum is of constants below 2^20 and of lengths of buffers that exist, in `usize`.
 //!
 //! Nothing here branches on a secret value. The `Finished` check is `FinishedKey::verify`, constant time; the
-//! all-zero X25519 result is refused by `crypto::x25519::shared_secret` (section 7.4.2).
+//! all-zero X25519 result is refused by `crypto::x25519::shared_secret` (section 7.4.2), in the hybrid too.
 //!
 //! Status: plain Rust, tested with a client written for the tests and against `openssl s_client`. Not proved,
 //! no outside review: do not put it in front of the internet.
@@ -87,10 +87,11 @@ use crate::client_hello::ClientHello;
 use crate::error::{Alert, AlertDescription, Error, Result};
 use crate::extension::{self, types, Extension, KeyShareEntry};
 use crate::handshake::{self, types as handshake_types, Message};
-use crate::negotiate::{self, Choice, Outcome, Policy};
+use crate::negotiate::{self, Choice, ClientShare, Outcome, Policy};
 use crate::recordlayer::{Event, RecordLayer};
 use crate::schedule::{EarlySecret, FinishedKey, Hash, Suite, TrafficSecret, Transcript};
 use crate::server::{self, CertificateEntryOut, ServerHelloOut};
+use crypto::mlkem768;
 
 /// A source of random bytes, per connection (see [`SystemRandom`]; the tests script one).
 pub trait Random: Send {
@@ -621,15 +622,27 @@ impl ServerConnection {
         let mut secret = [0u8; 32];
         self.random.fill(&mut server_random).map_err(|_| internal("no random bytes"))?;
         self.random.fill(&mut secret).map_err(|_| internal("no random bytes"))?;
-        let public = crypto::x25519::public_key(&secret);
-        let shared = crypto::x25519::shared_secret(&secret, &choice.share)
-            .map_err(|_| Error::illegal("the X25519 result is all zeros"))?;
+        let own = crypto::x25519::public_key(&secret);
+        let x25519 = |peer: &[u8; 32]| {
+            crypto::x25519::shared_secret(&secret, peer).map_err(|_| Error::illegal("the X25519 result is all zeros"))
+        };
+        // Our share and the shared secret. The hybrid has ML-KEM first in both (RFC 10024 sections 4.2 and 4.3).
+        let (public, shared) = match &choice.share {
+            ClientShare::X25519(peer) => (own.to_vec(), x25519(peer)?.to_vec()),
+            ClientShare::Hybrid(key, peer) => {
+                let mut message = [0u8; 32];
+                self.random.fill(&mut message).map_err(|_| internal("no random bytes"))?;
+                let (ciphertext, secret) = mlkem768::encapsulate(key, &message)
+                    .ok_or_else(|| Error::illegal("the ML-KEM key fails the check of FIPS 203"))?;
+                ([&ciphertext[..], &own].concat(), [secret, x25519(peer)?].concat())
+            }
+        };
 
         let server_hello = server::write_server_hello(&ServerHelloOut {
             random: &server_random,
             legacy_session_id_echo: hello.legacy_session_id,
             cipher_suite: choice.cipher_suite,
-            key_share: Some(KeyShareEntry { group: choice.group, key_exchange: &public }),
+            key_share: Some(KeyShareEntry { group: choice.share.group(), key_exchange: &public }),
             pre_shared_key: None,
         })?;
         self.transcript.add(&server_hello).map_err(|_| internal("the transcript refused a ServerHello"))?;

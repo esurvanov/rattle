@@ -238,7 +238,7 @@ class Install(Case):
         self.assertEqual(self.left_over(), ["one"])
 
     def test_a_name_alone_has_to_be_a_published_version(self):
-        self.served["https://rattle-foundation.github.io/releases.json"] = json.dumps(
+        self.served["https://rattlefoundation.org/releases.json"] = json.dumps(
             {"schema": 1, "releases": []}).encode()
         self.assertIn("not a published version", self.tc("install", "stable", code=1))
 

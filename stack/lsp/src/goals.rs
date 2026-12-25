@@ -56,6 +56,8 @@ pub struct Goal {
     pub declaration: String,
     pub name: String,
     pub message: String,
+    /// A heading and the explanation in the user's names from `cargo rattle prove`.
+    values: Option<(&'static str, String)>,
     pub file: String,
     /// From 1, and the column in characters from 1.
     pub line: usize,
@@ -73,12 +75,19 @@ pub struct Other {
     pub place: Option<(String, usize, usize)>,
 }
 
+/// What the last line says, including the limits of a successful proof.
+#[derive(Debug, PartialEq)]
+pub enum Verdict {
+    Proved { assumed: Vec<String>, may_lack: bool, alone: Vec<String> },
+    Refused,
+    Other(String),
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Report {
     pub goals: Vec<Goal>,
     pub others: Vec<Other>,
-    /// The `verdict` and `message` of the last line, if the report has one.
-    pub end: Option<(String, Option<String>)>,
+    pub end: Option<Verdict>,
     /// How many lines were not read: not JSON, or of a version or a reason that is not known.
     pub skipped: usize,
 }
@@ -104,15 +113,33 @@ pub fn read(report: &str) -> Report {
                 Some(other) => read.others.push(other),
                 None => read.skipped += 1,
             },
-            Some("prove-finished") => {
-                let verdict = line.get("verdict").and_then(Value::as_str);
-                let message = line.get("message").and_then(Value::as_str).map(str::to_owned);
-                read.end = verdict.map(|verdict| (verdict.to_owned(), message));
-            }
+            Some("prove-finished") => read.end = verdict(&line),
             _ => read.skipped += 1,
         }
     }
     read
+}
+
+fn verdict(line: &Value) -> Option<Verdict> {
+    let names = |key| match line.get(key) {
+        None => Some(Vec::new()),
+        Some(Value::Array(all)) => all.iter().map(|v| v.as_str().map(str::to_owned)).collect(),
+        _ => None,
+    };
+    Some(match line.get("verdict")?.as_str()? {
+        "proved" => {
+            let may_lack = line.get("assumed_may_lack").unwrap_or(&Value::Bool(false));
+            match (names("assumed"), may_lack, names("alone")) {
+                (Some(assumed), Value::Bool(may_lack), Some(alone)) => Verdict::Proved { assumed, may_lack: *may_lack, alone },
+                _ => Verdict::Other("the limits of the proof could not be read".to_owned()),
+            }
+        }
+        "refused" => Verdict::Refused,
+        other => Verdict::Other(match line.get("message").and_then(Value::as_str) {
+            Some(why) => format!("the run says {other}: {why}"),
+            None => format!("the run says {other}"),
+        }),
+    })
 }
 
 fn text(line: &Value, name: &str) -> Option<String> {
@@ -148,6 +175,7 @@ fn goal(line: &Value) -> Option<Goal> {
         declaration: text(line, "declaration")?,
         name: text(line, "name")?,
         message: text(line, "message")?,
+        values: values(line),
         file: text(line, "file")?,
         line: number(line, "line")?,
         column: number(line, "column")?,
@@ -155,6 +183,28 @@ fn goal(line: &Value) -> Option<Goal> {
         notes,
         paste,
     })
+}
+
+/// Values that fit a goal need not occur in a run. Even a run can satisfy the
+/// postcondition. Keep the command's explanation, including any caveat.
+fn values(line: &Value) -> Option<(&'static str, String)> {
+    let entry = line.get("broken_by")?;
+    let heading = match (entry.get("how")?.as_str()?, entry.get("ran")) {
+        ("fits", Some(Value::Null)) => "Values from the prover (no run to report)",
+        ("ran", Some(run)) => match run.get("outcome")?.as_str()? {
+            "returned" => match run.get("holds")? {
+                Value::Bool(false) => "The postcondition failed for this call",
+                Value::Bool(true) => "The postcondition held for this call",
+                Value::Null => "The postcondition could not be evaluated for this call",
+                _ => return None,
+            },
+            "panicked" => "The call panicked",
+            "ended" => "The call ended with a failure",
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some((heading, text(entry, "text")?))
 }
 
 fn other(line: &Value) -> Option<Other> {
@@ -169,6 +219,9 @@ fn other(line: &Value) -> Option<Other> {
 pub fn hover(goal: &Goal) -> String {
     let fence = "`".repeat(3.max(longest_run(&goal.message) + 1));
     let mut text = format!("Goal `{}` of `{}` is {}.\n\n{fence}\n{}\n{fence}", goal.name, goal.declaration, goal.status.words(), goal.message);
+    if let Some((heading, explanation)) = &goal.values {
+        text.push_str(&format!("\n\n{heading}:\n\n{}", one_line(explanation)));
+    }
     if !goal.facts.is_empty() {
         text.push_str("\n\nWhat may be used:\n");
         for (name, claim) in &goal.facts {

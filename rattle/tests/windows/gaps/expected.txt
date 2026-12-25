@@ -82,6 +82,18 @@ Some("main")
 Some("worker")
 Some("main")
 exit=0
+== main_clause
+exit=0
+== first_asked
+windows 1
+child None
+main Some("main")
+again Some("main")
+exit=0
+== unnamed_panic
+thread '<unnamed>' panicked at src/unnamed_panic.rt:10:30:
+boom
+exit=-1073741795
 == locked
 own Err(WouldBlock) Err(WouldBlock)
 position 8

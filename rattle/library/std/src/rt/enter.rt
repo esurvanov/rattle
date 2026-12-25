@@ -1,0 +1,13 @@
+// Copyright 2026 Anthropic PBC
+// Modified by the Open Rattle contributors, 2026.
+// SPDX-License-Identifier: Apache-2.0
+
+//! What runs before `main`.
+
+use crate::io::shared_stream::OUTPUT;
+
+/// The compiler starts a `main` that may print with this, and ends it with `leave_main`.
+#[lang = "enter_main"]
+pub fn enter_main(_: ()) {
+    OUTPUT.start_buffering();
+}

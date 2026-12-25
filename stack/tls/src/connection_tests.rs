@@ -6,7 +6,7 @@
 mod tests {
     use std::sync::Arc;
 
-    use crate::builder::{Hello, X25519};
+    use crate::builder::{Hello, HYBRID, SECP256R1, X25519};
     use crate::connection::harness::*;
     use crate::connection::*;
     use crate::error::Alert;
@@ -20,6 +20,7 @@ mod tests {
     use crate::schedule::{HandshakeSecret, MainSecret};
     use crate::server;
     use crate::AlertDescription as A;
+    use crypto::mlkem768;
 
     fn rec(ty: u8, body: &[u8]) -> Vec<u8> {
         let mut out = vec![ty, 3, 3, (body.len() >> 8) as u8, body.len() as u8];
@@ -31,6 +32,8 @@ mod tests {
     struct Client {
         layer: RecordLayer,
         secret: [u8; 32],
+        /// Set for a client that offers X25519MLKEM768: its ML-KEM key pair.
+        kem: Option<(mlkem768::DecapsulationKey, [u8; mlkem768::ENCAPSULATION_KEY_LEN])>,
         /// Every handshake message so far, as bytes: hashed with SHA-256 from the crypto crate, so that the
         /// `message_hash` of section 4.4.1 is built here by hand and not by `Transcript`.
         transcript: Vec<u8>,
@@ -77,6 +80,7 @@ mod tests {
             Client {
                 layer,
                 secret: [0x55; 32],
+                kem: None,
                 transcript: Vec::new(),
                 second: None,
                 handshake: None,
@@ -109,6 +113,17 @@ mod tests {
             Client { suite: 0x1301, ..Client::new() }
         }
 
+        /// A client that offers X25519MLKEM768 and X25519, and sends a share for the first.
+        fn hybrid() -> Client {
+            Client { kem: Some(mlkem768::key_pair(&[0x66; 64])), ..Client::new() }
+        }
+
+        /// Its share: the ML-KEM key, then the X25519 value (RFC 10024 section 4.1).
+        fn hybrid_share(&self) -> Vec<u8> {
+            let (_, key) = self.kem.as_ref().unwrap();
+            [&key[..], &crypto::x25519::public_key(&self.secret)].concat()
+        }
+
         /// The hello message of the test client: its own share, the given session id and ALPN names.
         fn hello_message(&self, session_id: &[u8], alpn: &[&[u8]]) -> Hello {
             let public = crypto::x25519::public_key(&self.secret);
@@ -120,6 +135,12 @@ mod tests {
             h.set(types::ALPN, extension::write_alpn(alpn).unwrap());
             let entry = KeyShareEntry { group: X25519, key_exchange: &public };
             h.set(types::KEY_SHARE, extension::write_key_share_client(&[entry]).unwrap());
+            if self.kem.is_some() {
+                let share = self.hybrid_share();
+                let entry = KeyShareEntry { group: HYBRID, key_exchange: &share };
+                h.set(types::SUPPORTED_GROUPS, extension::write_u16_list(&[HYBRID, X25519, SECP256R1]).unwrap());
+                h.set(types::KEY_SHARE, extension::write_key_share_client(&[entry]).unwrap());
+            }
             h
         }
 
@@ -148,6 +169,17 @@ mod tests {
             let mut first = second.clone();
             let p256 = [0x22u8; 65];
             let entry = KeyShareEntry { group: crate::builder::SECP256R1, key_exchange: &p256 };
+            first.set(types::KEY_SHARE, extension::write_key_share_client(&[entry]).unwrap());
+            self.second = Some(second);
+            self.send_hello(&first)
+        }
+
+        /// A first hello of the hybrid client with a share for X25519 only; the second one has the hybrid's.
+        fn hello_with_the_x25519_share_only(&mut self, session_id: &[u8]) -> Vec<u8> {
+            let second = self.hello_message(session_id, &[b"http/1.1", b"h2"]);
+            let mut first = second.clone();
+            let public = crypto::x25519::public_key(&self.secret);
+            let entry = KeyShareEntry { group: X25519, key_exchange: &public };
             first.set(types::KEY_SHARE, extension::write_key_share_client(&[entry]).unwrap());
             self.second = Some(second);
             self.send_hello(&first)
@@ -197,7 +229,8 @@ mod tests {
                     if hello.is_hello_retry_request() {
                         // Section 4.2.4: a request for X25519, once. Section 4.4.1: the transcript becomes
                         // `message_hash || 00 00 20 || Hash(ClientHello1)`, then the request, then the new hello.
-                        assert_eq!(hello.key_share, Some(server::ServerKeyShare::Group(X25519)));
+                        let asked = if self.kem.is_some() { HYBRID } else { X25519 };
+                        assert_eq!(hello.key_share, Some(server::ServerKeyShare::Group(asked)));
                         assert!(self.second.is_some(), "a second request");
                         assert_eq!(hello.legacy_session_id_echo, self.sent_id, "the request echoes the session id");
                         let mut restarted = vec![254, 0, 0, 32];
@@ -210,8 +243,21 @@ mod tests {
                         return;
                     }
                     let Some(server::ServerKeyShare::Entry(entry)) = hello.key_share else { panic!("no share") };
-                    let peer: [u8; 32] = entry.key_exchange.try_into().unwrap();
-                    let shared = crypto::x25519::shared_secret(&self.secret, &peer).unwrap();
+                    let shared = match &self.kem {
+                        None => {
+                            assert_eq!(entry.group, X25519);
+                            let peer: [u8; 32] = entry.key_exchange.try_into().unwrap();
+                            crypto::x25519::shared_secret(&self.secret, &peer).unwrap().to_vec()
+                        }
+                        // RFC 10024: the ciphertext then the X25519 value; the two secrets in that order.
+                        Some((key, _)) => {
+                            assert_eq!((entry.group, entry.key_exchange.len()), (HYBRID, 1120));
+                            let (ciphertext, peer) = entry.key_exchange.split_first_chunk().unwrap();
+                            let peer: [u8; 32] = peer.try_into().unwrap();
+                            let x = crypto::x25519::shared_secret(&self.secret, &peer).unwrap();
+                            [mlkem768::decapsulate(key, ciphertext), x].concat()
+                        }
+                    };
                     self.transcript.extend_from_slice(message);
                     let hs = EarlySecret::without_psk().into_handshake(&shared);
                     let hash = self.hash();
@@ -554,6 +600,91 @@ mod tests {
         c.chain = vec![];
         let mut conn = connection(c);
         assert_eq!(feed(&mut conn, &record, 1 << 20).unwrap_err().alert.description, A::InternalError);
+    }
+
+    // ----- X25519MLKEM768 -----
+
+    #[test]
+    fn a_client_with_the_hybrid_share_is_served_in_it() {
+        for chunk in [1, 1000, 1 << 20] {
+            let mut conn = connection(config());
+            let mut client = Client::hybrid();
+            let hello = client.hello();
+            assert!(hello.len() > 1216);
+            feed(&mut conn, &hello, chunk).unwrap();
+            run(&mut conn, &mut client, chunk);
+            assert!(client.done);
+            assert_eq!(client.types, [2, 8, 11, 15, 20], "no retry");
+            send_data(&mut conn, &mut client, b"over X25519MLKEM768");
+        }
+    }
+
+    #[test]
+    fn a_client_that_sent_only_the_x25519_share_is_asked_for_the_hybrid_one() {
+        for chunk in [1, 1000, 1 << 20] {
+            let mut conn = connection(config());
+            let mut client = Client::hybrid();
+            let hello = client.hello_with_the_x25519_share_only(&[0xaa; 32]);
+            feed(&mut conn, &hello, chunk).unwrap();
+            let request = conn.output();
+            assert_eq!(record_types(&request), [22, 20], "{chunk}");
+            client.process(&request, chunk);
+            let second = client.take_output();
+            feed(&mut conn, &second, chunk).unwrap();
+            client.process(&conn.output(), chunk);
+            assert_eq!(client.types, [2, 2, 8, 11, 15, 20], "the request, then the flight");
+            run(&mut conn, &mut client, chunk);
+            assert!(client.done);
+            send_data(&mut conn, &mut client, b"after the retry");
+        }
+    }
+
+    #[test]
+    fn a_hybrid_share_with_a_bad_ml_kem_key_or_a_zero_x25519_half_is_illegal_parameter() {
+        let client = Client::hybrid();
+        let good = client.hybrid_share();
+        // Every coefficient of this key is 4095, not below q: the modulus check of FIPS 203, section 7.2.
+        let mut bad_key = good.clone();
+        bad_key[..1152].fill(0xff);
+        let mut zero = good.clone();
+        zero[1184..].fill(0);
+        for (what, share, reason) in [("bad key", bad_key, "FIPS 203"), ("zero", zero, "all zeros")] {
+            let mut h = client.hello_message(&[], &[b"h2"]);
+            let entry = KeyShareEntry { group: HYBRID, key_exchange: &share };
+            h.set(types::KEY_SHARE, extension::write_key_share_client(&[entry]).unwrap());
+            let mut conn = connection(config());
+            let failed = feed(&mut conn, &rec(22, &h.message()), 1 << 20).unwrap_err();
+            assert_eq!(failed.alert.description, A::IllegalParameter, "{what}");
+            assert!(failed.reason.contains(reason), "{what}: {failed:?}");
+            assert_eq!(conn.output(), [21, 3, 3, 0, 2, 2, 47], "{what}");
+        }
+    }
+
+    #[test]
+    fn a_failing_random_leaves_no_hybrid_flight() {
+        // The server's random, the X25519 key and the message that ML-KEM encapsulates.
+        for fail_on in [1, 2, 3] {
+            let mut client = Client::hybrid();
+            let mut random = Scripted::new(40);
+            random.fail_on = Some(fail_on);
+            let mut conn = ServerConnection::new(Arc::new(config()), Box::new(random));
+            let failed = feed(&mut conn, &client.hello(), 1 << 20).unwrap_err();
+            assert_eq!(failed.alert.description, A::InternalError);
+            assert_eq!(conn.output(), [21, 3, 3, 0, 2, 2, 80], "random call {fail_on}");
+        }
+    }
+
+    #[test]
+    fn the_ml_kem_message_is_the_third_draw_of_the_random_source_and_nothing_that_is_sent() {
+        let mut client = Client::hybrid();
+        let share = client.hybrid_share();
+        let mut conn = ServerConnection::new(Arc::new(config()), Box::new(Scripted::new(40)));
+        feed(&mut conn, &client.hello(), 1 << 20).unwrap();
+        // The draws are the server's random, the X25519 key and the message m of FIPS 203, algorithm 20, in this
+        // order. An m that is sent, such as the first draw, would give the ML-KEM secret to anybody who reads along.
+        let message: [u8; 32] = std::array::from_fn(|i| 43 + i as u8);
+        let (ciphertext, _) = crypto::mlkem768::encapsulate(share[..1184].try_into().unwrap(), &message).unwrap();
+        assert!(conn.output().windows(ciphertext.len()).any(|w| w == ciphertext));
     }
 
     // ----- the HelloRetryRequest -----

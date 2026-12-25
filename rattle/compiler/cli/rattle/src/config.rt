@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified by the Open Rattle contributors, 2026.
 
 //! What the command line asks of the backend.
 
@@ -15,12 +16,14 @@ use std::sync::Arc;
 
 #[never_panics]
 pub fn of(arguments: &Arguments<'_>) -> Config {
-    match arguments.level() {
+    let config = match arguments.level() {
         Level::Baseline => Config::baseline(),
         Level::Dev => Config::dev(arguments.fuel.unwrap_or(DEFAULT_FUEL)),
         Level::O3 if arguments.is_whole_program => Config::o3(Scope::WholeProgram),
         Level::O3 => Config::o3(Scope::EachCrate),
-    }
+    };
+    let functions_below = arguments.opt_functions.unwrap_or(u64::MAX);
+    config.limiting(functions_below, arguments.opt_passes.unwrap_or(u32::MAX))
 }
 
 /// Such a build links no library that is compiled already.

@@ -21,7 +21,7 @@ Windows can compile and run Rattle, but it cannot prove yet. [The last section](
 The quick way is one line. It downloads the release, checks its sha256, unpacks it in `~/.rattle` and puts it on your `PATH` in new terminals. It needs no root. Run the second line in the terminal that you have open, so that it finds Rattle too:
 
 ```console
-$ curl -fsSL https://rattle-foundation.github.io/install.sh | sh
+$ curl -fsSL https://rattlefoundation.org/install.sh | sh
 $ . ~/.rattle/env
 $ cargo-rattle --version
 ```

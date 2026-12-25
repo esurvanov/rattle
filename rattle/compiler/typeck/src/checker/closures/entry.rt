@@ -23,7 +23,8 @@ impl<'src> Checker<'src> {
         }
     }
 
-    /// `enter_main(()); leave_main(status)`, so that `std` can buffer what is printed in between.
+    /// `enter_main(()); leave_main(status)`, so that `std` can buffer what is printed in between,
+    /// and on Windows can tell which thread is the main one.
     /// Any other program has no buffer to empty, and a test runs inside its harness's `main`.
     pub(crate) fn body_of_main(
         &mut self,
@@ -36,7 +37,7 @@ impl<'src> Checker<'src> {
         ensures { Builds self.old.cx self.new.cx result }
     {
         let status = self.status_of_main(span, block, written);
-        if is_test || !self.buffers_output() {
+        if is_test || !self.calls_enter_main() {
             return status;
         }
 
@@ -48,7 +49,7 @@ impl<'src> Checker<'src> {
         self.cx.add(ExprKind::Block(statements, leave), ty, span)
     }
 
-    fn buffers_output(&self) -> bool {
+    fn calls_enter_main(&self) -> bool {
         self.cx.main_may_print() && self.cx.lang(LangItem::EnterMain).is_some()
     }
 
@@ -60,7 +61,7 @@ impl<'src> Checker<'src> {
     {
         let (status, head) = (self.cx.frame().result, self.head(written));
         let is_status = head == self.cx.head(status);
-        if is_status && !self.buffers_output() {
+        if is_status && !self.calls_enter_main() {
             return self.check_block(block, status);
         }
 
