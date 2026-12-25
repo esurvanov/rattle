@@ -11,4 +11,6 @@ build:buildbuddy --spawn_strategy=remote,local
 # The default machine image is Ubuntu 16.04. rules_rust takes the compiler of the client, so the client runs in this image too.
 build:buildbuddy --remote_default_exec_properties=container-image=docker://gcr.io/flame-public/rbe-ubuntu24-04@sha256:be9853fc45092d2cf2bda3abed30d22182881659a50bf35c7125161d7cfc8a75
 build:buildbuddy --remote_default_exec_properties=OSFamily=linux
+# BuildBuddy's own machines only, also where the organization has registered machines of its own.
+build:buildbuddy --remote_default_exec_properties=use-self-hosted-executors=false
 build:buildbuddy --noshow_progress --curses=no --color=no

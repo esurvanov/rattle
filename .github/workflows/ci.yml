@@ -614,9 +614,6 @@ jobs:
     needs: [plan, rattle-select, rattle-stamp, rattle-compiler]
     if: ${{ !cancelled() && !failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(format(',on,{0},', github.event.pull_request.number), format(',{0},', vars.BUILDBUDDY)) && needs.rattle-select.result == 'success' && needs.rattle-stamp.result == 'success' && !fromJSON(needs.plan.outputs.plan).draft }}
     runs-on: ubuntu-latest
-    # Bazel's remote actions use the compiler of the client (rules_rust), so the client runs in the image that the machines run.
-    container:
-      image: gcr.io/flame-public/rbe-ubuntu24-04@sha256:be9853fc45092d2cf2bda3abed30d22182881659a50bf35c7125161d7cfc8a75
     timeout-minutes: 60
     # A run that dies (the time limit, the machine) must not make the jobs below skip as after a failure: they run, and `outcome` is empty.
     continue-on-error: true
@@ -651,11 +648,19 @@ jobs:
         name: Run the targets on BuildBuddy; the answer is data, the step does not fail
         env:
           BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
+          IMAGE: gcr.io/flame-public/rbe-ubuntu24-04@sha256:be9853fc45092d2cf2bda3abed30d22182881659a50bf35c7125161d7cfc8a75
           TOOLS: ${{ steps.bazel.outputs.tools }}
           NUMBER: ${{ github.event.pull_request.number }}
           COMPILER: ${{ steps.bazel.outputs.compiler-source }} ${{ steps.bazel.outputs.compiler-sha256 }}
+        # Bazel's remote actions use the compiler of the client (rules_rust), so the client runs in the image that the machines run.
+        # Only this step is in it: the steps above run on the runner as in the shards, so main's cached compiler is found under the
+        # path and the compression tool (zstd) that it was stored with. `--env NAME` hands a value on without putting it in a command line.
         run: |
-          python3 -B "$TOOLS/tools/ci/remote.py" run --root . --shards "$RUNNER_TEMP/shards/shards.json" --instance "pr-$NUMBER" \
+          mkdir -p "$RUNNER_TEMP/home"
+          docker run --rm --user "$(id -u):$(id -g)" --env BUILDBUDDY_API_KEY --env RUNNER_TEMP --env HOME="$RUNNER_TEMP/home" --env USER=runner \
+            --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" --volume "$RUNNER_TEMP:$RUNNER_TEMP" --volume /usr/local/bin/bazel:/usr/local/bin/bazel:ro \
+            --workdir "$GITHUB_WORKSPACE" "$IMAGE" \
+            python3 -B "$TOOLS/tools/ci/remote.py" run --root . --shards "$RUNNER_TEMP/shards/shards.json" --instance "pr-$NUMBER" \
             --compiler "$COMPILER" --limit-minutes 45 --summary "$GITHUB_STEP_SUMMARY" --github-output "$GITHUB_OUTPUT"
 
   rattle-compiler:

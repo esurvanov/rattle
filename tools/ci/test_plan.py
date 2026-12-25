@@ -436,7 +436,8 @@ class Workflow(unittest.TestCase):
         step = job[job.index("      - id: remote"):]
         self.assertIn("BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}", step)
         run = step[step.index("run: |"):]
-        self.assertNotIn("BUILDBUDDY_API_KEY", run)
+        # The one form that may name it: `docker run --env NAME` hands the value on and puts only the name in the command line.
+        self.assertNotIn("BUILDBUDDY_API_KEY", run.replace("--env BUILDBUDDY_API_KEY ", ""))
         self.assertNotIn("secrets.", run)
 
 

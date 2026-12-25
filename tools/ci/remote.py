@@ -18,7 +18,10 @@ What it keeps, and test_remote.py keeps each:
 * The output base is searched for the key when the run ends, and java.log is removed whatever happened.
 * Only the `rattle` workspace goes: a selection that reaches another workspace (the proofs of `stack/`) is not covered, and
   the answer is `skipped`.
-* The cache is named for the pull request (`--remote_instance_name pr-NUMBER`): what another pull request wrote is never read.
+* No result comes from a cache, because the key may be able to write one (FRESH_FLAGS, FRESH_STARTUP; test_workflow_rules.py
+  keeps them): Bazel asks for none, and every action says `no-remote-cache`, which makes BuildBuddy run it for this call instead
+  of giving it the answer of an identical one that somebody else started. The cache name is new in every run as well
+  (`pr-NUMBER-` and 128 random bits). A run that reports a cache hit all the same is not a pass.
 * The compiler is not built here. rattle/build/rattle is the one that the job `rattle-compiler` built (the bootstrap, whose
   stages 4 and 5 are compared there) or the one of main's cache. Measured: Bazel on an older compiler cannot build a tree whose
   rules use an option the older one lacks (docs/ci.md, "BuildBuddy").
@@ -29,6 +32,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -46,10 +50,16 @@ OUTCOMES = ("pass", "failed", "unavailable", "timeout", "skipped")
 REFUSED = re.compile(r"UNAUTHENTICATED|PERMISSION_DENIED|RESOURCE_EXHAUSTED|UNAVAILABLE|DEADLINE_EXCEEDED|exceeding your organization"
                      r"|Invalid API key|quota|rate limit|Connection refused|Unable to connect|Failed to connect|No route to host", re.I)
 WARNED = re.compile(r"^WARNING: Remote (Cache|Execution)", re.M)
+# The counts of Bazel's line "N processes: ...". With FRESH_FLAGS there is no such hit.
+CACHED = re.compile(r"\b[1-9][0-9]* (remote|disk) cache hit")
 UNAVAILABLE_CODES = {32, 34, 36, 37}
 FORBIDDEN_FLAGS = ("--build_event", "--bes_", "--remote_header", "--remote_cache_header", "--remote_exec_header",
                    "--remote_downloader_header", "--experimental_build_event", "--execution_log")
 BAZEL_FLAGS = ["--config=buildbuddy"]
+# What keeps an answer that somebody else wrote or started out of the verdict (docs/ci.md, "BuildBuddy"). They come after the
+# rc files and --config, so these win. Tests are actions too (mnemonic TestRunner), as are those that build their inputs.
+FRESH_FLAGS = ["--noremote_accept_cached", "--modify_execution_info=.*=+no-remote-cache", "--disk_cache="]
+FRESH_STARTUP = ["--noexperimental_remote_repo_contents_cache"]
 TEST_FLAGS = ["--define", "checked=off", "--keep_going", "--flaky_test_attempts=2", "--test_output=errors"]
 BUILD_FLAGS = ["--define", "checked=off", "--keep_going", "--norun_validations"]
 
@@ -74,7 +84,7 @@ def labels_of(shards):
 
 
 def instance_name(event, number, ref=""):
-    """The cache that this run reads and writes. A pull request has its own; nothing else is ever named here."""
+    """The front of the cache name of a run. Only a pull request has one; run() adds a part that is new in every run."""
     if event == "pull_request" and str(number).isdigit():
         return f"pr-{number}"
     raise ValueError("a run that is not for a pull request has no cache of its own to name here")
@@ -92,7 +102,7 @@ def check_arguments(args, key=""):
 
 def bazel_command(bazel, verb, root_flags, instance, helper, targets_file, key=""):
     """The command of one Bazel call. The helper is a path; the key is not in it."""
-    return check_arguments([bazel, verb, *(TEST_FLAGS if verb == "test" else BUILD_FLAGS), *BAZEL_FLAGS,
+    return check_arguments([bazel, verb, *(TEST_FLAGS if verb == "test" else BUILD_FLAGS), *BAZEL_FLAGS, *FRESH_FLAGS,
                             f"--remote_instance_name={instance}", f"--credential_helper={HOST}={helper}",
                             *root_flags, f"--target_pattern_file={targets_file}"], key)
 
@@ -105,6 +115,8 @@ def classify(status, output, timed_out=False):
         # Measured: with a key that BuildBuddy refuses, Bazel prints this warning and builds on the client with exit 0.
         # That run may be real, but it is not the run that was asked for and its time is not bounded here.
         return "unavailable", "Bazel warned about the remote service and may have run everything on the client"
+    if status == 0 and CACHED.search(output or ""):
+        return "unavailable", "Bazel took a result from a cache although it was told to take none"
     if status == 0:
         return "pass", "every target of the selection passed"
     if status in UNAVAILABLE_CODES or REFUSED.search(output or ""):
@@ -157,7 +169,7 @@ def summary_text(outcome, reason, instance, checked, compiler, seconds, notes=()
             "unavailable": "BuildBuddy could not be used (the jobs that run on GitHub give the answer).",
             "timeout": "BuildBuddy took too long (the jobs that run on GitHub give the answer)."}[outcome]
     lines = ["## Rattle on BuildBuddy", "", head, "", reason, ""]
-    lines += [f"- cache of this run: `{instance}`", f"- targets: {checked}", f"- compiler: {compiler}", f"- seconds: {seconds}"]
+    lines += [f"- cache name of this run: `{instance}-` and a random part", f"- targets: {checked}", f"- compiler: {compiler}", f"- seconds: {seconds}"]
     lines += [f"- {n}" for n in notes]
     lines += ["", "A result computed on somebody else's machines. The merge queue and a release do not rely on it."]
     return "\n".join(lines) + "\n"
@@ -222,12 +234,13 @@ def run(a, bazel_call=None, now=time.monotonic):
     env = dict(os.environ, **{KEY_VARIABLE: key})
     call = bazel_call or Run(cwd, env, a.limit_minutes * 60)
     root_flags = [lockfile_flag(cwd)]
-    startup = [f"--output_user_root={output_user_root}", f"--bazelrc={HERE / 'buildbuddy.bazelrc'}"]
+    startup = [f"--output_user_root={output_user_root}", f"--bazelrc={HERE / 'buildbuddy.bazelrc'}", *FRESH_STARTUP]
+    instance = f"{a.instance}-{secrets.token_hex(16)}"
 
     def go(verb, targets, label, extra=()):
         file = work / f"{label}.targets"
         file.write_text("\n".join(targets) + "\n", encoding="utf-8")
-        cmd = bazel_command(a.bazel, verb, [*root_flags, *extra], a.instance, helper, file, key)
+        cmd = bazel_command(a.bazel, verb, [*root_flags, *extra], instance, helper, file, key)
         return call([cmd[0], *startup, *cmd[1:]])
 
     def verdict(status, text):

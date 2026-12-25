@@ -99,6 +99,20 @@ class Answer(Case):
         self.assertEqual(R.classify(0, "WARNING: Remote Execution: x")[0], "unavailable")
         self.assertEqual(R.classify(0, "a test said: WARNING: Remote Cache is a phrase")[0], "pass")
 
+    def test_a_result_from_a_cache_is_not_a_pass(self):
+        for text in ("INFO: 3 processes: 2 remote cache hit, 1 internal.", "INFO: 12 processes: 10 disk cache hit, 2 remote."):
+            with self.subTest(text=text):
+                self.assertEqual(self.go(Fake(self.dir, {"test": (0, text)}))[0], "unavailable")
+        self.assertEqual(R.classify(0, "INFO: 3 processes: 1 internal, 2 remote.")[0], "pass")
+
+    def test_every_run_has_a_cache_name_of_its_own(self):
+        names = []
+        for _ in range(2):
+            fake = Fake(self.dir)
+            self.go(fake)
+            names += [f for c in fake.commands for f in c if f.startswith("--remote_instance_name=")][:1]
+        self.assertNotEqual(names[0], names[1])
+
     def test_a_timeout_is_a_timeout(self):
         self.assertEqual(self.go(Fake(self.dir, {"test": (None, "")}))[0], "timeout")
 
@@ -139,7 +153,9 @@ class Key(Case):
             self.assertFalse([a for a in command if a.startswith(R.FORBIDDEN_FLAGS)], command)
         built = [c for c in fake.commands if "--target_pattern_file" in " ".join(c)]
         self.assertTrue(all(any(a.startswith("--credential_helper=remote.buildbuddy.io=") for a in c) for c in built))
-        self.assertTrue(all("--remote_instance_name=pr-7" in c for c in built))
+        names = {f for c in built for f in c if f.startswith("--remote_instance_name=")}
+        self.assertEqual(len(names), 1)
+        self.assertRegex(names.pop(), r"^--remote_instance_name=pr-7-[0-9a-f]{32}$")
 
     def test_the_flags_that_write_the_key_into_a_file_are_refused(self):
         for flag in ("--build_event_json_file=x", "--bes_backend=y", f"--remote_header=x-buildbuddy-api-key={KEY}",

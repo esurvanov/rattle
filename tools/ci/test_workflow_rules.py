@@ -530,6 +530,53 @@ class BuildBuddyStaysInOnePlace(unittest.TestCase):
             self.assertIn(want, text)
 
 
+class BuildBuddyGivesNoVerdictFromACache(unittest.TestCase):
+    """The key may be able to write BuildBuddy's action cache, so a pass must not rest on anything that was there before the run."""
+
+    def command(self, verb):
+        import remote
+        return remote.bazel_command("bazel", verb, ["--lockfile_mode=error"], "pr-1-x", "helper", "targets")
+
+    def test_bazel_takes_no_cached_result_and_no_action_may_be_answered_by_another_ones_run(self):
+        for verb in ("test", "build"):
+            command = self.command(verb)
+            for flag in ("--noremote_accept_cached", "--modify_execution_info=.*=+no-remote-cache", "--disk_cache="):
+                with self.subTest(verb=verb, flag=flag):
+                    self.assertIn(flag, command)
+                    # after --config, so that nothing that the config or an rc file says comes later
+                    self.assertGreater(command.index(flag), command.index("--config=buildbuddy"))
+
+    def test_the_rc_file_of_the_remote_run_takes_nothing_back(self):
+        text = (ROOT / "tools/ci/buildbuddy.bazelrc").read_text(encoding="utf-8")
+        flags = "\n".join(line for line in text.splitlines() if not line.startswith("#"))
+        for word in ("--remote_accept_cached", "modify_execution_info", "disk_cache", "repo_contents_cache"):
+            self.assertNotIn(word, flags)
+        self.assertIn("--remote_default_exec_properties=use-self-hosted-executors=false", flags)
+
+    def test_no_repository_rule_is_answered_by_the_cache(self):
+        import remote
+        self.assertEqual(remote.FRESH_STARTUP, ["--noexperimental_remote_repo_contents_cache"])
+        self.assertIn("*FRESH_STARTUP]", (ROOT / "tools/ci/remote.py").read_text(encoding="utf-8"))
+
+
+class BuildBuddyRunsWhereTheShardsRun(unittest.TestCase):
+    """The job restores main's compiler as the shards do: a cache entry is found only under its path and compression tool, and
+    in a job container both differ. Only the Bazel client runs in the image of the remote machines."""
+
+    def job(self):
+        return W.jobs((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["rattle-remote"]
+
+    def test_the_job_has_no_container_of_its_own(self):
+        self.assertFalse([line for line in self.job() if line.startswith("    container:")])
+
+    def test_the_client_runs_in_the_very_image_that_the_remote_machines_run(self):
+        rc = (ROOT / "tools/ci/buildbuddy.bazelrc").read_text(encoding="utf-8")
+        image = re.search(r"container-image=docker://(\S+@sha256:[0-9a-f]{64})$", rc, re.M).group(1)
+        self.assertIn(f"          IMAGE: {image}", self.job())
+        self.assertIn("docker run ", "\n".join(self.job()))
+        self.assertIn('"$IMAGE" \\', "\n".join(self.job()))
+
+
 class BuildBuddyKey(unittest.TestCase):
     """The one secret that a pull request's workflow may read, and what it takes."""
 
