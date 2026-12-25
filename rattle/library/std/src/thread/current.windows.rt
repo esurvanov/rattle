@@ -3,9 +3,8 @@
 
 //! Naming a thread, and parking it, on Windows (the twin of `current.rt`, chosen for the Windows target).
 //!
-//! What differs from `current.rt`: the first thread that asks for its handle without having been started by `spawn` is the
-//! main thread, and its name is `main`, as Rust's is. `current.rt` leaves it unnamed, and the panic hook then guesses the
-//! name from the thread's id. The `Thread` that a program gets from `thread::current().name()` is the one that differs.
+//! What differs from `current.rt`: here the first thread that asks for its handle without having been started by `spawn` is
+//! the main thread, and its name is `main`. `current.rt` gives that name only to a thread that asks before the first spawn.
 
 use core::sync::atomic::Ordering::AcqRel;
 use core::sync::atomic::{AtomicBool, AtomicUsize};
