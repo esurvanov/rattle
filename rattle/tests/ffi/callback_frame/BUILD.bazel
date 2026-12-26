@@ -1,0 +1,29 @@
+# Copyright 2026 Open Rattle contributors
+# SPDX-License-Identifier: Apache-2.0
+
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("//tests:defs.bzl", "OVERFLOWED", "OVERFLOW_MESSAGE", "program_test")
+
+cc_library(
+    name = "callers",
+    srcs = ["callers.c"],
+)
+
+[
+    program_test(
+        name = "callback_frame_" + case,
+        arguments = [case],
+        cc_deps = [":callers"],
+        error = error,
+        interpret = False,
+        optimize_too = True,
+        proved = False,
+        root = "src/main.rt",
+        status = status,
+        deps = ["//library/std"],
+    )
+    for case, status, error in [
+        ("fits", 42, None),
+        ("past", OVERFLOWED, OVERFLOW_MESSAGE),
+    ]
+]

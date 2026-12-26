@@ -22,6 +22,7 @@ pub struct Hello {
 
 pub const X25519: u16 = 0x001d;
 pub const SECP256R1: u16 = 0x0017;
+pub const HYBRID: u16 = 0x11ec;
 
 impl Hello {
     /// A hello of a TLS 1.3 client with the extensions a server needs.

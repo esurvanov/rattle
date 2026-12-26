@@ -70,11 +70,13 @@ A long program with many tests is cut instead. `antt-elab`'s unit tests are one 
 The plan and the gate always come from the base of a pull request, so a change to `tools/ci/` or the workflows is judged by the old version: run `ci.yml` by hand on the branch (Actions, ci, Run workflow) to test the new one, and `ci-ok` on such a pull request says so.
 
 **The base of a pull request.** The plan is made from the base, so `ci-ok` is only an answer about the branch the pull request was checked against.
-`ci.yml` therefore also runs on `edited` when the base changed (a person's change of the base, or GitHub's own when the base branch is merged and
-deleted): the full plan is made again and replaces the older run. An edit of the title or the text starts a run that does nothing: its own
-concurrency group (nothing is cancelled), no job, and the check that would be `ci-ok` is named `ci-edit`, so the answer for the head commit stays
-the one of its last real run. `ci-ok` is red for any base but the default branch, with a sentence that says why; turning the pull request to the
-default branch starts the checks again.
+`ci-ok` is red for any base but the default branch, with a sentence that says why. After the base was changed to the default branch (by a person,
+or by GitHub when the base branch is merged and deleted) that red answer stays until the checks run again: close and reopen the pull request, or push.
+`ci.yml` does not run on `edited`. GitHub judges a required check by the latest run of each workflow on the head commit
+([troubleshooting required status checks](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)),
+so a run that an edit of the title or the text started, and that made no `ci-ok`, hid the passed one and left the pull request blocked
+(#549, 25 December 2026). Running it again does not help, and neither does running the older run again. For the same reason every run of a workflow
+that a required check comes from makes that check, under its own name and with no condition on the job.
 
 The one exception is the pull request that brings `tools/ci/` itself: its base has no such folder, so `plan` and `ci-ok` take the change's own copy and say so in their summary. That can happen once.
 

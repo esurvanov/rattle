@@ -3,8 +3,10 @@
 
 //! What the macros that print call, and what runs around `main`.
 
+mod enter;
 mod expect;
 
+pub use enter::enter_main;
 pub use expect::{Expect, ExpectErr, Unwrap, UnwrapErr};
 
 use crate::fmt::Debug;
@@ -12,12 +14,7 @@ use crate::fmt::eager::Arguments;
 use crate::io::shared_stream::OUTPUT;
 use crate::panic::Location;
 
-/// The compiler starts a `main` that may print with this, and ends it with `leave_main`.
-#[lang = "enter_main"]
-pub fn enter_main(_: ()) {
-    OUTPUT.start_buffering();
-}
-
+/// The compiler ends a `main` that it started with `enter_main` with this.
 #[lang = "leave_main"]
 #[partial]
 #[unconfined]

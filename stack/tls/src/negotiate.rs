@@ -1,8 +1,8 @@
 //! What a server answers to a `ClientHello`, as a function: the parsed hello and the server's policy in, the
 //! choice (or a refusal with its alert) out. No I/O, no state, no randomness.
 //!
-//! The server of this stack speaks TLS 1.3 (RFC 9846) with the suites [`CIPHER_SUITES`], the group X25519
-//! (0x001d), and one signature algorithm that the caller names in [`Policy`] (the one its `Signer` makes;
+//! The server of this stack speaks TLS 1.3 (RFC 9846) with the suites [`CIPHER_SUITES`], the groups [`GROUPS`]
+//! (X25519MLKEM768, 0x11ec, and X25519, 0x001d), and one signature algorithm that the caller names in [`Policy`] (the one its `Signer` makes;
 //! `ecdsa_secp256r1_sha256`, 0x0403, is the one that `crypto` has). There is no PSK, no 0-RTT and no client
 //! authentication, so `pre_shared_key`, `psk_key_exchange_modes` and `early_data` are ignored (section 4.2.9: a
 //! server may ignore a PSK): `common` below does not read them, and `connection` writes its `ServerHello` with
@@ -19,9 +19,23 @@
 //! 0x1301). The suite of a `HelloRetryRequest` is that of the `ServerHello` after it (section 4.1.4): both come
 //! from [`cipher_suite`], and the second hello must offer the suites of the first, to the byte.
 //!
+//! # The group
+//!
+//! `X25519MLKEM768` (RFC 10024) is taken whenever the client lists it in `supported_groups`, else X25519. It joins
+//! ML-KEM-768 (FIPS 203) and X25519, so that traffic recorded today can't be read later by someone who has a
+//! quantum computer and could then break X25519 alone. The order of the client's list does not matter.
+//!
+//! **A client that lists the hybrid and sent a share only for X25519 gets a `HelloRetryRequest` for the hybrid**,
+//! and not a `ServerHello` with X25519. That costs a round trip and buys the protection; section 4.3.8 of RFC 9846
+//! says a server that wants to respect the preference "SHOULD first select a group based on supported_groups",
+//! and OpenSSL 3.5 (its default list), Go's `crypto/tls` and rustls ask again in the same way. So the hybrid is
+//! left out only when the client does not list it: by its own choice, or because someone on the path took it out
+//! of the list, which the transcript hash in both `Finished` messages and in the signature shows (the handshake
+//! then fails).
+//!
 //! * [`first_hello`] answers the first `ClientHello` of a connection: [`Outcome::Proceed`] with what to put into
 //!   the `ServerHello` and the rest of the flight, [`Outcome::Retry`] with the group for a `HelloRetryRequest`
-//!   (the client offered X25519 in `supported_groups` and sent no share for it, section 4.2.4), or an error.
+//!   (the client offered it in `supported_groups` and sent no share for it, section 4.2.4), or an error.
 //! * [`second_hello`] checks the `ClientHello` that follows a `HelloRetryRequest`: it must be the first one
 //!   again with only the changes of section 4.2.2, and then it is answered like a first one, except that it
 //!   can no longer ask for a retry (section 4.2.4: one `HelloRetryRequest` per connection).
@@ -42,11 +56,14 @@
 //! | first only: has a `cookie` | `illegal_parameter` (a choice: the RFC names no alert) | 4.3.2 |
 //! | no `signature_algorithms`, `supported_groups` or `key_share`, even with a PSK | `missing_extension` | 9.2 |
 //! | neither 0x1303 nor 0x1301 offered | `handshake_failure` | 4.2.1 |
-//! | X25519 not in `supported_groups` | `handshake_failure` | 4.2.1 |
+//! | neither X25519MLKEM768 nor X25519 in `supported_groups` | `handshake_failure` | 4.2.1 |
 //! | our signature algorithm not in `signature_algorithms` | `handshake_failure` | 4.2.1, 4.3.3 |
 //! | ALPN offered, our list is not empty and none of ours is in it | `no_application_protocol` | RFC 7301 3.2 |
-//! | a share for X25519 that is not 32 bytes | `illegal_parameter` | 4.3.8 |
-//! | second only: its `key_share` is not exactly one entry, for X25519 | `illegal_parameter` | 4.2.8, 4.2.4 |
+//! | the share for the group that is taken has not its length (1216 or 32 bytes) | `illegal_parameter` | 4.3.8, RFC 10024 |
+//! | second only: its `key_share` is not exactly one entry, for the group asked | `illegal_parameter` | 4.2.8, 4.2.4 |
+//!
+//! The ML-KEM half of a share is checked where it is used (`connection`): a key that fails the check of FIPS 203,
+//! section 7.2, is `illegal_parameter`, as is an X25519 result of all zeros, in the hybrid too.
 //!
 //! No ALPN extension in the hello is never an error and never answered, whatever the policy holds; and an
 //! empty policy list means "do not answer ALPN" and is never an error either (RFC 7301 section 3.2 makes the
@@ -62,15 +79,22 @@
 use crate::client_hello::ClientHello;
 use crate::error::{AlertDescription, Error, Result};
 use crate::extension::{types, KeyShareEntry, KeyShares};
+use crypto::mlkem768;
 
 /// `TLS_CHACHA20_POLY1305_SHA256`, the suite that this server prefers (RFC 9846 appendix B.4).
 pub const CIPHER_SUITE: u16 = 0x1303;
 /// The suites of this server, the one it prefers first (see the module doc).
 pub const CIPHER_SUITES: [u16; 2] = [CIPHER_SUITE, 0x1301];
-/// X25519, the one group (RFC 9846 section 4.2.7).
+/// X25519 (RFC 9846 section 4.2.7).
 pub const GROUP: u16 = 0x001d;
+/// X25519MLKEM768, ML-KEM-768 and X25519 together (RFC 10024): the group this server prefers.
+pub const HYBRID: u16 = 0x11ec;
+/// The groups of this server, the one it prefers first (see the module doc).
+pub const GROUPS: [u16; 2] = [HYBRID, GROUP];
 /// The length of an X25519 public value.
 pub const SHARE_LEN: usize = 32;
+/// The length of a client's share for [`HYBRID`]: the ML-KEM key, then the X25519 value (RFC 10024 section 4.1).
+pub const HYBRID_SHARE_LEN: usize = mlkem768::ENCAPSULATION_KEY_LEN + SHARE_LEN;
 /// The `padding` extension (RFC 7685), which a client may change in its second hello.
 const PADDING: u16 = 21;
 /// The `encrypted_client_hello` extension (RFC 9849). This server never accepts it. A server that did not accept
@@ -90,13 +114,31 @@ pub struct Policy<'p> {
     pub signature_algorithm: u16,
 }
 
+/// The client's share for the group that was taken, its length checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientShare<'a> {
+    /// The X25519 public value.
+    X25519([u8; SHARE_LEN]),
+    /// The ML-KEM-768 encapsulation key and the X25519 public value of [`HYBRID`].
+    Hybrid(&'a [u8; mlkem768::ENCAPSULATION_KEY_LEN], [u8; SHARE_LEN]),
+}
+
+impl ClientShare<'_> {
+    /// The group of the share.
+    pub fn group(&self) -> u16 {
+        match self {
+            ClientShare::X25519(_) => GROUP,
+            ClientShare::Hybrid(..) => HYBRID,
+        }
+    }
+}
+
 /// What a server puts into its `ServerHello` and flight. The fields borrow from the hello.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Choice<'a> {
     pub cipher_suite: u16,
-    pub group: u16,
-    /// The client's public value for `group`.
-    pub share: [u8; SHARE_LEN],
+    /// The group, with the client's share for it.
+    pub share: ClientShare<'a>,
     pub signature_algorithm: u16,
     /// The protocol to answer with, if the answer has an `application_layer_protocol_negotiation` extension.
     pub alpn: Option<&'a [u8]>,
@@ -121,8 +163,9 @@ pub fn cipher_suite(hello: &ClientHello<'_>) -> Option<u16> {
     CIPHER_SUITES.into_iter().find(|suite| hello.cipher_suites.contains(*suite))
 }
 
-/// The decisions that both hellos have in common. Gives the key shares for the caller to look at.
-type Found<'a> = (KeyShares<'a>, u16, Option<&'a [u8]>);
+/// The decisions that both hellos have in common: the key shares for the caller to look at, the group, the suite and
+/// the protocol.
+type Found<'a> = (KeyShares<'a>, u16, u16, Option<&'a [u8]>);
 
 fn common<'a>(hello: &ClientHello<'a>, policy: &Policy<'_>) -> Result<Found<'a>> {
     if !hello.offers_tls13() {
@@ -135,13 +178,14 @@ fn common<'a>(hello: &ClientHello<'a>, policy: &Policy<'_>) -> Result<Found<'a>>
     let Some(suite) = cipher_suite(hello) else {
         return Err(refuse(AlertDescription::HandshakeFailure, "no cipher suite in common"));
     };
-    if !groups.contains(GROUP) {
+    // Ours first, whatever the order of the client's list.
+    let Some(group) = GROUPS.into_iter().find(|group| groups.contains(*group)) else {
         return Err(refuse(AlertDescription::HandshakeFailure, "no group in common"));
-    }
+    };
     if !signatures.contains(policy.signature_algorithm) {
         return Err(refuse(AlertDescription::HandshakeFailure, "no signature algorithm in common"));
     }
-    Ok((shares, suite, select_alpn(hello, policy)?))
+    Ok((shares, group, suite, select_alpn(hello, policy)?))
 }
 
 /// The first protocol of the policy that the client offered (the server's preference decides).
@@ -161,15 +205,20 @@ fn select_alpn<'a>(hello: &ClientHello<'a>, policy: &Policy<'_>) -> Result<Optio
 fn choice<'a>(
     hello: &ClientHello<'a>,
     policy: &Policy<'_>,
-    share: &[u8],
+    entry: KeyShareEntry<'a>,
     cipher_suite: u16,
     alpn: Option<&'a [u8]>,
 ) -> Result<Choice<'a>> {
-    let share: [u8; SHARE_LEN] =
-        share.try_into().map_err(|_| refuse(AlertDescription::IllegalParameter, "an X25519 share is not 32 bytes"))?;
+    let wrong = |reason| refuse(AlertDescription::IllegalParameter, reason);
+    let share = if entry.group == HYBRID {
+        let wrong = || wrong("an X25519MLKEM768 share is not 1216 bytes");
+        let (key, rest) = entry.key_exchange.split_first_chunk().ok_or_else(wrong)?;
+        ClientShare::Hybrid(key, rest.try_into().map_err(|_| wrong())?)
+    } else {
+        ClientShare::X25519(entry.key_exchange.try_into().map_err(|_| wrong("an X25519 share is not 32 bytes"))?)
+    };
     Ok(Choice {
         cipher_suite,
-        group: GROUP,
         share,
         signature_algorithm: policy.signature_algorithm,
         alpn,
@@ -182,10 +231,10 @@ pub fn first_hello<'a>(hello: &ClientHello<'a>, policy: &Policy<'_>) -> Result<O
     if hello.offers_tls13() && hello.cookie.is_some() {
         return Err(refuse(AlertDescription::IllegalParameter, "a cookie in a first ClientHello"));
     }
-    let (shares, suite, alpn) = common(hello, policy)?;
-    match shares.find(GROUP) {
-        Some(KeyShareEntry { key_exchange, .. }) => Ok(Outcome::Proceed(choice(hello, policy, key_exchange, suite, alpn)?)),
-        None => Ok(Outcome::Retry(GROUP)),
+    let (shares, group, suite, alpn) = common(hello, policy)?;
+    match shares.find(group) {
+        Some(entry) => Ok(Outcome::Proceed(choice(hello, policy, entry, suite, alpn)?)),
+        None => Ok(Outcome::Retry(group)),
     }
 }
 
@@ -193,10 +242,11 @@ pub fn first_hello<'a>(hello: &ClientHello<'a>, policy: &Policy<'_>) -> Result<O
 /// with `Outcome::Retry`.
 pub fn second_hello<'a>(first: &ClientHello<'_>, second: &ClientHello<'a>, policy: &Policy<'_>) -> Result<Choice<'a>> {
     same_but_the_share(first, second)?;
-    let (shares, suite, alpn) = common(second, policy)?;
+    // (`supported_groups` may not change, so this is the group that the request asked for)
+    let (shares, group, suite, alpn) = common(second, policy)?;
     let mut entries = shares.iter();
     match (entries.next(), entries.next()) {
-        (Some(entry), None) if entry.group == GROUP => choice(second, policy, entry.key_exchange, suite, alpn),
+        (Some(entry), None) if entry.group == group => choice(second, policy, entry, suite, alpn),
         _ => Err(refuse(AlertDescription::IllegalParameter, "the second hello has not one share, for the group asked")),
     }
 }
@@ -256,6 +306,8 @@ pub(crate) mod harness {
     pub(crate) enum Out {
         Retry(u16),
         Proceed { share: [u8; 32], alpn: Option<Vec<u8>>, name: Option<String> },
+        /// The hybrid was taken: the first byte of the ML-KEM key, and the X25519 value.
+        Hybrid { key: u8, share: [u8; 32] },
     }
 
     pub(crate) fn policy(alpn: &[&[u8]]) -> Vec<Vec<u8>> {
@@ -263,9 +315,15 @@ pub(crate) mod harness {
     }
 
     pub(crate) fn own(choice: Choice<'_>) -> Out {
-        assert_eq!((choice.cipher_suite, choice.group, choice.signature_algorithm), (0x1303, 0x001d, SIGN));
+        assert_eq!((choice.cipher_suite, choice.signature_algorithm), (0x1303, SIGN));
         let alpn = choice.alpn.map(|a| a.to_vec());
-        Out::Proceed { share: choice.share, alpn, name: choice.server_name.map(String::from) }
+        match choice.share {
+            ClientShare::X25519(share) => Out::Proceed { share, alpn, name: choice.server_name.map(String::from) },
+            ClientShare::Hybrid(key, share) => {
+                assert_eq!(choice.share.group(), 0x11ec);
+                Out::Hybrid { key: key[0], share }
+            }
+        }
     }
 
     /// The answer to a first hello (the message), or the alert.
@@ -350,9 +408,69 @@ pub(crate) mod harness {
 mod tests {
     use super::harness::*;
     use super::*;
-    use crate::builder::{Hello, SECP256R1, X25519};
+    use crate::builder::{Hello, HYBRID, SECP256R1, X25519};
     use crate::extension::{self, types};
     use crate::AlertDescription as A;
+
+    // ----- the hybrid group -----
+
+    /// A hello that lists `groups` and has these shares.
+    fn offering(groups: &[u16], sent: &[(u16, usize, u8)]) -> Hello {
+        let mut h = Hello::tls13();
+        h.set(types::SUPPORTED_GROUPS, extension::write_u16_list(groups).unwrap());
+        h.set(types::KEY_SHARE, shares(sent));
+        h
+    }
+
+    #[test]
+    fn the_hybrid_is_taken_whenever_it_is_listed_whatever_the_order() {
+        let took = Ok(Out::Hybrid { key: 7, share: [7; 32] });
+        assert_eq!(first_h(&offering(&[HYBRID, X25519], &[(HYBRID, 1216, 7), (X25519, 32, 9)])), took);
+        // The client likes X25519 better: the choice is the server's.
+        assert_eq!(first_h(&offering(&[X25519, HYBRID], &[(X25519, 32, 9), (HYBRID, 1216, 7)])), took);
+        // A client that has nothing but the hybrid is served.
+        assert_eq!(first_h(&offering(&[HYBRID], &[(HYBRID, 1216, 7)])), took);
+        // A client that does not list it gets X25519, as before.
+        assert_eq!(first_h(&offering(&[X25519], &[(X25519, 32, 9)])), Ok(proceed(9, Some(b"h2"), Some("example.com"))));
+    }
+
+    #[test]
+    fn a_client_that_lists_the_hybrid_and_sent_no_share_for_it_is_asked_for_it() {
+        for (groups, sent) in [
+            (vec![HYBRID, X25519], vec![(X25519, 32, 9)]),
+            (vec![X25519, HYBRID], vec![(X25519, 32, 9)]),
+            (vec![SECP256R1, HYBRID], vec![(SECP256R1, 65, 8)]),
+            (vec![HYBRID], vec![]),
+        ] {
+            assert_eq!(first_h(&offering(&groups, &sent)), Ok(Out::Retry(0x11ec)), "{groups:?}");
+        }
+    }
+
+    #[test]
+    fn a_hybrid_share_that_has_not_1216_bytes_is_illegal_parameter() {
+        for n in [1, 31, 32, 33, 1088, 1120, 1184, 1215, 1217, 2432] {
+            // (the good X25519 share beside it is no way round)
+            let h = offering(&[HYBRID, X25519], &[(HYBRID, n, 7), (X25519, 32, 9)]);
+            assert_eq!(first_h(&h), Err(A::IllegalParameter), "{n}");
+        }
+    }
+
+    #[test]
+    fn the_second_hello_after_a_request_for_the_hybrid_has_exactly_its_share() {
+        let first = offering(&[HYBRID, X25519], &[(X25519, 32, 9)]);
+        assert_eq!(first_h(&first), Ok(Out::Retry(0x11ec)));
+        let answer = |sent: &[(u16, usize, u8)]| {
+            let mut second = first.clone();
+            second.set(types::KEY_SHARE, shares(sent));
+            second_of(&first.message(), &second.message())
+        };
+        assert_eq!(answer(&[(HYBRID, 1216, 7)]), Ok(Out::Hybrid { key: 7, share: [7; 32] }));
+        // Not the classical share that the client could have been served with, and not both.
+        assert_eq!(answer(&[(X25519, 32, 9)]), Err(A::IllegalParameter));
+        assert_eq!(answer(&[(HYBRID, 1216, 7), (X25519, 32, 9)]), Err(A::IllegalParameter));
+        assert_eq!(answer(&[]), Err(A::IllegalParameter));
+        assert_eq!(answer(&[(HYBRID, 32, 7)]), Err(A::IllegalParameter));
+    }
 
     // ----- the first hello -----
 

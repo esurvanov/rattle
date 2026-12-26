@@ -5823,7 +5823,7 @@ def cmd_uninstall(args):
 
 IS_WINDOWS = os.name == "nt"
 RELEASES = "https://github.com/rattle-foundation/rattle/releases"
-INSTALL_PAGE = "https://rattle-foundation.github.io/install/"
+INSTALL_PAGE = "https://rattlefoundation.org/install/"
 # The name of each package on the release page. A test keeps every message and every page of this folder to it.
 LINUX_PACKAGE = "rattle-x86_64-linux.tar.xz"
 WINDOWS_PACKAGE = "rattle-x86_64-windows.zip"
@@ -10957,18 +10957,21 @@ def _bb_read(notes):
     said that every atom that it does not list is 0. (None, None, False) if no tactic printed values."""
     start, taking = None, False
     for i, note in enumerate(notes):
-        if _BB_TAKE.match(note) and "the hypotheses hold, and the goal fails" in note:
+        if _BB_TAKE.match(note):
             start, taking = i, True
-            break
-        if any(mark in note for mark in _BB_MARKS):
-            start = i
+        elif any(mark in note for mark in _BB_MARKS):
+            start, taking = i, False
             break
     if start is None:
         return None, None, False
     # a note that goes on in the next line of the compiler's print is joined to it
     tail = " ".join(notes[start:]).split("long terms are shown computed here")[0]
     if taking:
-        tail = tail.split(": the hypotheses hold")[0]
+        # The compiler can wrap the list of values or break at the colon, dropping it.
+        # Require the whole failure message, and don't read equations in the explanation.
+        tail, failure, _ = tail.partition(" the hypotheses hold, and the goal fails")
+        if not failure:
+            return None, None, False
     seen, out = set(), []
     for term, value in _BB_PAIR.findall(tail):
         number, named = _bb_value(value), _bb_name(term)
@@ -13203,7 +13206,7 @@ def _doctor_check_arch():
     return "ok", "Architecture", label, None
 
 
-_INSTALL_URL = "https://rattle-foundation.github.io/install/"
+_INSTALL_URL = "https://rattlefoundation.org/install/"
 # Proofs run on Linux only; on Windows the way there is WSL.
 _WSL_FIX = ("proofs need Linux: run `wsl --install` in PowerShell, unpack the Linux compiler package "
             "from %s inside it, and run cargo rattle there" % _INSTALL_URL)
@@ -16492,7 +16495,7 @@ def install_toolchain(name, source, sha256, force, size=None, sha512=None, recor
 # GitHub, in the release of the same tag, with a SHA256SUMS beside them. Both come over https,
 # and both have to agree on the sha256 of a file, as the install scripts of the site demand.
 
-RELEASES_SITE = "https://rattle-foundation.github.io"
+RELEASES_SITE = "https://rattlefoundation.org"
 RELEASES_DOWNLOAD = RELEASES + "/download"
 RELEASES_PAGE = RELEASES + "/tag"
 MOST_RELEASES_FILE = 1 << 20  # bytes of releases.json and of a SHA256SUMS

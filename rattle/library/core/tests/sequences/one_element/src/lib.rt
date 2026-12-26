@@ -1,4 +1,5 @@
 // Copyright 2026 Anthropic PBC
+// Modified by the Rattle Foundation contributors, 2026.
 // SPDX-License-Identifier: Apache-2.0
 
 //! Seeing a reference as a slice never panics, at any type.
@@ -26,6 +27,12 @@ pub fn sets(item: &mut u8)
     ensures { item.new ≡ 7 }
 {
     slice::from_mut(item)[0] = 7;
+}
+
+pub fn sets_in_array(item: &mut u8)
+    ensures { item.new ≡ 7 }
+{
+    array::from_mut(item)[0] = 7;
 }
 
 static WIDE: u128 = 7;

@@ -1,6 +1,6 @@
 # rattle-crypto
 
-SHA-2 (256, 384, 512), HMAC with each of the three, SHA-1 and HMAC-SHA-1 (for one-time codes only), RSA and P-384 signature verification, HKDF, PBKDF2, ChaCha20-Poly1305, AES-128-GCM, AES-256-GCM, X25519, ECDSA P-256,
+SHA-2 (256, 384, 512), HMAC with each of the three, SHA-1 and HMAC-SHA-1 (for one-time codes only), RSA and P-384 signature verification, HKDF, PBKDF2, ChaCha20-Poly1305, AES-128-GCM, AES-256-GCM, X25519, ML-KEM-768, SHA-3 and SHAKE, ECDSA P-256,
 random bytes from the operating system and constant-time compare for Rattle.
 
 ## Read this first
@@ -509,7 +509,7 @@ this folder, since a package's `specs/` and `proofs/` belong to its one crate an
 | `expand`, `derive_secret` (private) | With a label of 1 to 249 bytes: `specs.expand_label`, if also the context has at most 255 bytes and the output at most 8160, and `specs.derive_secret` for a 32-byte hash |
 | `extract`, `empty_hash` (private) | `specs.extract salt ikm`, and `specs.sha256 []` |
 | `EarlySecret::without_psk()` | `specs.early_secret` |
-| `EarlySecret::into_handshake(shared)` | `specs.handshake_secret early shared` |
+| `EarlySecret::into_handshake(shared)` | `specs.handshake_secret early shared`, for a shared secret of any length (32 bytes for X25519 and P-256, 64 for X25519MLKEM768) |
 | `HandshakeSecret::client_traffic(hash)`, `server_traffic(hash)` | `specs.client_handshake_traffic_secret`, `specs.server_handshake_traffic_secret` |
 | `HandshakeSecret::into_main()` | `specs.main_secret handshake` |
 | `MainSecret::client_traffic(hash)`, `server_traffic(hash)` | `specs.client_application_traffic_secret_0`, `specs.server_application_traffic_secret_0` |
@@ -594,7 +594,7 @@ What the record proof does not say:
 - **A new key is a new `Sealer` or `Opener`.** That a key update makes one, with the keys of `TrafficSecret::next`,
   and that nothing keeps using the old one, is the state machine's. The proof says that every new one starts at 0
   and that no counter of one object goes down.
-- **The handshake's order, X25519 and P-256, certificates, the transcript hash, the `Finished` check,** and that the
+- **The handshake's order, X25519, ML-KEM and P-256, how the two secrets of the hybrid are joined, certificates, the transcript hash, the `Finished` check,** and that the
   peer sends the record type that it should are not proved. **Constant time and wiping** are not checked either.
 
 Every function of the record text that has a contract ends and never panics (`#[total]`), whatever bytes it is given.
@@ -619,6 +619,8 @@ Every function of the record text that has a contract ends and never panics (`#[
 | `gcm` | `Aes128Gcm`, `Aes256Gcm`: `new`, `seal`, `open`, `seal_in_place`, `open_in_place` | SP 800-38D with a 12-byte nonce and a 16-byte tag; the same errors as `aead`; the tag is checked before anything is decrypted |
 | `random` | `fill(buf)`, `array::<N>()` | Bytes from the kernel's generator, all of them or an error: never a short fill, never a fallback. Unix and Windows |
 | `x25519` | `public_key(secret)`, `shared_secret(secret, peer) -> Result` | RFC 7748; limbs mod 2^255 - 19; an error if the result is all zeros (RFC 9846 section 7.4.2). The raw `x25519(k, u)` is private on purpose |
+| `mlkem768` | `key_pair(seed)`, `encapsulate(key, random) -> Option`, `decapsulate(key, ciphertext)` | ML-KEM-768 (FIPS 203), the post-quantum half of X25519MLKEM768; a key that fails the modulus check is refused, a wrong ciphertext is rejected implicitly. Tested, not proved |
+| `sha3` | `sha3_256`, `sha3_512`, `shake128`, `shake256`; `Shake128`, `Shake256`: `new/update/finalize`, then `squeeze` | FIPS 202; the hashes of ML-KEM |
 | `p256` | `SigningKey::from_bytes -> Result`, `public_key()`, `sign(message) -> Signature`; `Signature::to_bytes`, `to_der`, `from_bytes`, `from_der`; `VerifyingKey::from_bytes`, `verify` | ECDSA on P-256 with SHA-256 (FIPS 186-5), nonce by RFC 6979; strict DER and point checks when reading |
 | `rsa` | `PublicKey::from_components(modulus, exponent) -> Result`; `verify_pkcs1_v15(key, hash, message, signature)`, `verify_pss(key, hash, salt_len, message, signature)` | RSA **verification only** (RFC 8017), 2048 to 4096 bits, SHA-256/384/512. Public data: plain code, not constant time (see its module doc). PKCS#1 v1.5 builds the whole encoded message and compares bytes; it never parses the padding. No function panics on any input |
 | `p384` | `VerifyingKey::from_bytes(04 \|\| x \|\| y) -> Result`, `verify(hash, message, der_signature)` | ECDSA on P-384 with SHA-256, SHA-384 or SHA-512, **verification only**. Public data: plain code, not constant time. Strict DER, on-curve check, `r` and `s` in `1..n`. No function panics on any input |
@@ -891,6 +893,69 @@ Wycheproof gives them.
 One `shared_secret`, built with `rustc -O`, on one core of an AMD EPYC 9B45: about
 36 microseconds (27,500 a second). Plain scalar code with a general multiply for
 squaring; it can be made faster later and a TLS handshake needs two.
+
+## ML-KEM-768 (FIPS 203) and SHA-3 (FIPS 202)
+
+The key-encapsulation mechanism that TLS 1.3 pairs with X25519 in `X25519MLKEM768`. Plain Rust, `std` only, no
+`unsafe`, written from FIPS 203 and FIPS 202. **Tested, not proved, and without outside review.** Only the parameter
+set ML-KEM-768. The caller supplies the random bytes (`random::array`): 64 for `key_pair` (the seed `d || z`) and 32
+for `encapsulate`, new each time.
+
+- **Inputs.** `encapsulate` makes the check of an encapsulation key of FIPS 203 section 7.2 (every coefficient below
+  3329) and returns `None` when it fails. A decapsulation key is never read from bytes, only made from its seed, so
+  the checks of section 7.3 on it have nothing to check. Lengths are fixed by the types.
+- **Implicit rejection.** `decapsulate` has no error: a ciphertext that was not made for the key gives
+  `SHAKE256(z || ciphertext)`.
+- **Timing.** No branch and no index depends on a secret, and no secret is divided or taken `%` of (compression and
+  the reductions mod q multiply and shift, which is what KyberSlash asks for). The ciphertexts are compared by
+  `ct::eq` and the secret is chosen by a mask. The rejection sampling of the matrix branches on public values only.
+  **Nothing checks this by machine**: the folder has no constant-time tool. What was looked at, once, by hand: the
+  optimized x86-64 build (rustc 1.100.1, opt-level 3) has no `div` or `idiv` instruction in a function of `mlkem768`
+  or `sha3`. That says nothing about branches, about other compilers or targets, or about code inlined elsewhere.
+  Secrets are not wiped from memory, as in the rest of this crate. No test would catch a timing leak: an early return
+  on an unequal ciphertext, or a `/` in place of the multiplication, passes every one.
+- **No FIPS conformance is claimed.** The module follows FIPS 203 and passes the test vectors below; it has no
+  validation and no certificate.
+
+### Tests
+
+`stack/test.sh crypto` runs:
+
+- NIST's ACVP cases for ML-KEM-768 (25 key generations, 8 encapsulations, 10 decapsulations, 10 checks of an
+  encapsulation key) and a cut of Wycheproof's ML-KEM-768 files (100 key generations, 31 decapsulations from a seed,
+  3 from a decapsulation key, 14 encapsulations, 20 keys that must be refused); `mlkem_vectors.py` writes both files
+  and says which cases it takes and why;
+- the NIST CAVP cases of SHA3-256, SHA3-512, SHAKE128 and SHAKE256 around the block length and in several blocks,
+  SHAKE taken in pieces, and longer outputs made by Python's `hashlib`;
+- 300 round trips; every one of the 8,704 bits of one ciphertext changed, each giving the rejection value; each of
+  the 768 coefficients of a key set to 3329, 3330 and 4095 and refused;
+- the multiplication through the NTT against schoolbook multiplication mod X^256 + 1, the division by
+  multiplication on every number below 41,000,000, and compression against the exact rounding on every input.
+
+The planted bugs for them are in `stack/controls.py` (30, all caught).
+
+Against OpenSSL 3.5.10, on request and in both directions (`outside_mlkem.py`, which says how): 2,000 cases in two
+seeds, a quarter with a changed ciphertext; the same encapsulation keys and secrets, and OpenSSL gets the same secret
+from the 2,000 ciphertexts made here.
+
+    python3 stack/crypto/outside_mlkem.py make 1000 1 > cases.txt
+    RATTLE_MLKEM_CASES=cases.txt RATTLE_MLKEM_OUT=ours.txt \
+        $STACK_OUT/crypto-tests --ignored mlkem768::tests::cases_from_openssl --nocapture
+    python3 stack/crypto/outside_mlkem.py check ours.txt
+
+### Speed
+
+`rustc -C opt-level=3`, AMD EPYC 9B45 (64 threads), measured while the machine was heavily overloaded (load about
+290), so read the figures against each other and not as what an idle machine does. Median of 7 rounds of 2,000 calls
+(`--ignored mlkem768::tests::speed`):
+
+| call | ML-KEM-768 | X25519, same run |
+|---|---|---|
+| key pair / public key | 49 us | 62 us |
+| encapsulate / shared secret | 50 us | 63 us |
+| decapsulate | 56 us | |
+
+Plain scalar code: the matrix is made anew from its seed in every call, and there is no SIMD.
 
 ## ECDSA on P-256 (FIPS 186-5, RFC 6979)
 

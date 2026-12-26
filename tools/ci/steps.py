@@ -103,6 +103,7 @@ def script_steps():
     add("tests-library", "scripts", "unit tests of the comparison with Rust's library", PY + ["-m", "unittest", "discover", "-s", "tools/library", "-p", "test_*.py"])
     add("tests-bazel-words", "scripts", "unit tests of the words that Starlark and Python read alike",
         PY + ["-m", "unittest", "discover", "-s", "rattle/bazel", "-p", "test_*.py"])
+    add("tests-bisect", "scripts", "unit tests of the search for a faulty pass", PY + ["-m", "unittest", "discover", "-s", "tools/bisect", "-p", "test_*.py"])
     add("tests-cargo-rattle", "scripts", "unit tests of cargo-rattle",
         PY + ["-m", "unittest", "discover", "-s", "stack/cargo-rattle/tests", "-p", "test_*.py"])
     add("tests-learn", "scripts", "ten small proofs: the pages are true (and the proofs too, with a compiler)",
@@ -119,6 +120,8 @@ def script_steps():
         PY + ["-m", "unittest", "discover", "-s", "antt/bench/proofs", "-p", "test_*.py"])
     add("tests-windows-std", "scripts", "unit tests of the comparison with Rust on Windows",
         PY + ["-m", "unittest", "discover", "-s", "rattle/tests/windows/std", "-p", "test_*.py"])
+    add("tests-known-faults", "scripts", "unit tests of the check of the known faults",
+        PY + ["-m", "unittest", "discover", "-s", "rattle/tests/known_faults", "-p", "test_*.py"])
     add("tests-winget", "scripts", "unit tests of the winget manifest writer",
         PY + ["-m", "unittest", "discover", "-s", "rattle/bootstrap/release", "-p", "test_winget.py"])
     add("tests-release-files", "scripts", "unit tests of the check of a published release",

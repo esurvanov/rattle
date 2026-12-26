@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """workflow_rules.py: one planted fault for each rule, and the real workflows pass."""
 import sys
+import re
 import subprocess
 import unittest
 from pathlib import Path
@@ -298,19 +299,12 @@ class BaseChange(unittest.TestCase):
         m = re.search(r"\n  [a-z0-9-]+:\n", job[3:])
         return job[:m.start() + 3] if m else job
 
-    def test_a_change_of_the_base_starts_the_checks_again(self):
+    def test_ci_does_not_run_on_an_edit_and_runs_again_on_a_reopen(self):
+        # A run that an edit starts would be the newest one of the workflow: it would either hide `ci-ok` or cost a whole run.
         text = self.text()
-        self.assertRegex(text, r"\n  pull_request:\n(?:    #[^\n]*\n)*    types: \[[^\]]*\bedited\b[^\]]*\]")
-        plan = self.job("plan")
-        self.assertIn("github.event.action != 'edited' || github.event.changes.base != null", plan.split("runs-on:")[0])
-
-    def test_an_edit_of_the_title_cancels_no_run_and_a_change_of_the_base_replaces_the_older_one(self):
-        text = self.text()
-        conc = text[text.index("\nconcurrency:\n"):text.index("\nenv:\n")]
-        quick = "(github.event.action != 'edited' || github.event.changes.base != null)"
-        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' && " + quick + " }}", conc)
-        self.assertIn(quick + " && format('pr-{0}', github.event.pull_request.number)", conc)
-        self.assertIn("format('edit-{0}', github.run_id)", conc)
+        on = text[text.index("\non:\n"):text.index("\npermissions:")]
+        types = re.search(r"\n  pull_request:\n(?:    #[^\n]*\n)*    types: \[([^\]]*)\]", on).group(1)
+        self.assertEqual(sorted(types.replace(" ", "").split(",")), ["opened", "ready_for_review", "reopened", "synchronize"])
 
     def test_a_job_that_runs_when_another_was_skipped_still_needs_the_plan_to_have_run(self):
         import re
@@ -321,11 +315,8 @@ class BaseChange(unittest.TestCase):
                 # or the job waits for one that does (the stamp), which a skipped plan skips
                 self.assertTrue("needs.plan.result == 'success'" in cond or "needs.rattle-stamp.result == 'success'" in cond, name)
 
-    def test_the_gate_is_not_made_by_an_edit_of_the_text_and_is_red_for_a_base_that_is_not_the_default(self):
+    def test_the_gate_is_red_for_a_base_that_is_not_the_default(self):
         job = self.job("ci-ok")
-        head = job[:job.index("runs-on:")]
-        self.assertIn("github.event.action == 'edited' && github.event.changes.base == null && 'ci-edit' || 'ci-ok'", head)
-        self.assertIn("always() && (github.event.action != 'edited' || github.event.changes.base != null)", head)
         guard = job[job.index("A run against another base"):job.index("- id: pick")]
         self.assertIn("github.event.pull_request.base.ref != github.event.repository.default_branch", guard)
         self.assertIn("exit 1", guard)
@@ -334,6 +325,21 @@ class BaseChange(unittest.TestCase):
 
 class RequiredChecks(unittest.TestCase):
     """A required check must report for every pull request and every merge group, or a change waits for it for ever."""
+
+    def test_every_run_of_a_required_checks_workflow_makes_the_check(self):
+        # GitHub judges a required check by the newest run of each workflow on the head commit. A run whose job is skipped, or goes
+        # by another name, hides the check that an older run passed.
+        for context in ("ci-ok", "contracts", "description"):
+            name = "ci" if context == "ci-ok" else context
+            text = (ROOT / ".github/workflows" / f"{name}.yml").read_text(encoding="utf-8")
+            job = text[text.index(f"\n  {context}:\n") + 1:]
+            end = re.search(r"\n  [a-z0-9-]+:\n", job)
+            job = job[:end.start()] if end else job
+            head = job[:job.index("    steps:\n")]
+            self.assertIn(f"\n    name: {context}\n", head)
+            conditions = re.findall(r"^    if: (.*)$", head, re.M)
+            # ci-ok has other jobs before it, so it needs always(); the other two have none and take no condition.
+            self.assertEqual(conditions, ["${{ always() }}"] if context == "ci-ok" else [], context)
 
     def test_every_required_check_has_a_workflow_that_runs_for_both_events_and_for_every_path(self):
         import json

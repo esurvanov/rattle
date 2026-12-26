@@ -288,8 +288,7 @@ class Workflow(unittest.TestCase):
 
     def test_ci_ok_runs_even_when_a_job_failed_or_was_cancelled(self):
         block = self.text[self.text.index("\n  ci-ok:\n"):]
-        # always() alone, but for the run that an edit of the text starts (see BaseChange in test_workflow_rules.py)
-        self.assertRegex(block, r"if: \$\{\{ always\(\) && \(github\.event\.action != 'edited' \|\| github\.event\.changes\.base != null\) \}\}")
+        self.assertIn("\n    if: ${{ always() }}\n", block)
 
     def test_the_planner_and_the_gate_come_from_the_base_of_the_change(self):
         plan_job = self.text[self.text.index("\n  plan:\n"):self.text.index("\n  stage1-repo:\n")]

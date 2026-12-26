@@ -86,11 +86,17 @@ lsp --goals cargo rattle prove --message-format json -- rattle mir ...
   line of another version, a run with no last line and a last line that is not `proved` or `refused` show no
   goals, and the server says why. A goal outside the workspace, or on a line that the file does not have, is
   only said in the log.
+- On success the log names the foreign functions whose contracts the proof takes on trust, and says when
+  the list may be incomplete. It also names libraries proved alone: some checks run only on a whole program.
 - Each goal is a problem from its line to the end of the line, with the function, the goal's name and what it
   says. Hover on that line shows the goal, what may be used and what the compiler said under it. The action
   "Add the answer of goal ... to proofs/Lib.antt" puts the answer that the compiler printed into that file of
   the crate that the line is in: the imports after its `mod` line, the rest at its end, or the whole text in a
   new file if the editor can make one. Only the first goal of a function has its answer printed.
+- Hover also shows the values that `cargo rattle prove` reports in the names of your code. Values that fit
+  the facts at a goal may never occur in the program. If you chose `--run-values`, hover distinguishes a
+  call that broke the postcondition from one that met it, one that could not be checked and one that failed
+  to return. The server never adds that flag. Use it only on trusted code: it runs functions of the package.
 - Like the check, the command comes from your editor's settings alone, and it writes to the workspace
   (`target/`).
 

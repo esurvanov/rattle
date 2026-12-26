@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified by the Open Rattle contributors, 2026.
 
 //! Runs the passes on one function.
 
@@ -54,6 +55,23 @@ enum Pass {
     Thread,
     Tidy,
     Devirtualize,
+}
+
+impl Pass {
+    /// Its place among the kinds of step that `--opt-passes` counts. Inlining is 1.
+    fn rank(self) -> u32 {
+        match self {
+            Pass::Separate => 2,
+            Pass::Propagate => 3,
+            Pass::Sweep => 4,
+            Pass::Pick(_) => 5,
+            Pass::Promote => 6,
+            Pass::Split => 7,
+            Pass::Thread => 8,
+            Pass::Tidy => 9,
+            Pass::Devirtualize => 10,
+        }
+    }
 }
 
 #[derive(Drop)]
@@ -431,7 +449,11 @@ impl<'a> Worker<'a> {
             Pass::Pick(_) => advisor.may_pick(),
             _ => true,
         };
-        is_wanted && advisor.allows_pass() && self.draft.terms.accepts() && self.has_work(pass)
+        is_wanted
+            && advisor.takes(pass.rank())
+            && advisor.allows_pass()
+            && self.draft.terms.accepts()
+            && self.has_work(pass)
     }
 
     fn has_work(&self, pass: Pass) -> bool {

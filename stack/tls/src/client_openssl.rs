@@ -52,6 +52,15 @@ impl Drop for Server {
     }
 }
 
+thread_local! {
+    /// What this thread has read from its server, to see which group the server chose.
+    static RECEIVED: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+const P256: u16 = 0x0017;
+const X25519: u16 = 0x001d;
+const HYBRID: u16 = 0x11ec;
+
 /// Moves bytes between the client and the socket until `done` says so.
 fn pump(stream: &mut TcpStream, conn: &mut ClientConnection, mut done: impl FnMut(&mut ClientConnection) -> bool) {
     let started = Instant::now();
@@ -70,6 +79,7 @@ fn pump(stream: &mut TcpStream, conn: &mut ClientConnection, mut done: impl FnMu
                 return;
             }
             Ok(n) => {
+                RECEIVED.with_borrow_mut(|all| all.extend_from_slice(&buf[..n]));
                 let mut at = 0;
                 while at < n {
                     at += conn.receive(&buf[at..n]).unwrap_or_else(|f| panic!("the client failed: {f:?}"));
@@ -126,39 +136,56 @@ fn listening_port(server: &Server) -> u16 {
 
 #[test]
 fn the_client_finishes_with_openssl_s_server_and_sends_lines_across_key_updates() {
-    live(false, None, CHACHA);
+    live(false, None, HYBRID, CHACHA);
 }
 
 /// A server that has only P-256 (`-groups P-256`, as PostgreSQL before 18 has one group): the first hello has a
 /// share for it, so there is no HelloRetryRequest.
 #[test]
 fn the_client_finishes_with_an_openssl_s_server_that_has_only_p256_without_a_retry() {
-    live(false, Some("P-256"), CHACHA);
+    live(false, Some("P-256"), P256, CHACHA);
 }
 
 /// The same server and a hello with no share: it asks for P-256, and the client answers with a P-256 share.
 #[test]
 fn the_client_that_sends_no_share_answers_the_retry_request_of_a_p256_only_openssl() {
-    live(true, Some("P-256"), CHACHA);
+    live(true, Some("P-256"), P256, CHACHA);
 }
 
 /// The hello has no share: `s_server` has to send a HelloRetryRequest (section 4.2.8), and the client answers it.
 #[test]
 fn the_client_that_sends_no_share_answers_the_hello_retry_request_of_openssl() {
-    live(true, None, CHACHA);
+    live(true, None, HYBRID, CHACHA);
+}
+
+/// A server that takes the hybrid alone, from the first hello and after a retry request.
+#[test]
+fn the_client_finishes_with_an_openssl_s_server_that_has_only_x25519mlkem768() {
+    live(false, Some("X25519MLKEM768"), HYBRID, CHACHA);
+    live(true, Some("X25519MLKEM768"), HYBRID, AES);
+}
+
+/// A server with no post-quantum group, such as OpenSSL before 3.5.
+#[test]
+fn the_client_finishes_with_an_openssl_s_server_that_has_only_x25519() {
+    live(false, Some("X25519"), X25519, CHACHA);
+    live(true, Some("X25519"), X25519, AES);
 }
 
 /// The same as the first and the last of the tests above with a server that has AES-128-GCM alone.
 #[test]
 fn the_client_talks_to_an_openssl_s_server_that_has_only_aes_128_gcm() {
-    live(false, None, AES);
-    live(true, None, AES);
+    live(false, None, HYBRID, AES);
+    live(true, None, HYBRID, AES);
 }
 
 const CHACHA: &str = "TLS_CHACHA20_POLY1305_SHA256";
 const AES: &str = "TLS_AES_128_GCM_SHA256";
 
-fn live(ask_for_retry: bool, groups: Option<&str>, suite: &str) {
+/// `group` is the one that the server has to choose. One that names no groups and is older than OpenSSL 3.5 has no
+/// hybrid, and chooses X25519.
+fn live(ask_for_retry: bool, groups: Option<&str>, mut group: u16, suite: &str) {
+    RECEIVED.with_borrow_mut(Vec::clear);
     let found = openssl(&["version"]).map(|v| String::from_utf8_lossy(&v).trim().to_string());
     match found.as_deref() {
         None => {
@@ -168,6 +195,13 @@ fn live(ask_for_retry: bool, groups: Option<&str>, suite: &str) {
         Some(version) if !version.starts_with("OpenSSL 3") => {
             println!("skipped: `openssl version` says {version:?}, the options here are those of OpenSSL 3");
             return;
+        }
+        Some(version) if group == HYBRID && !crate::connection_openssl::has_hybrid(version) => {
+            if groups.is_some() {
+                println!("skipped: `openssl version` says {version:?}, and X25519MLKEM768 came with OpenSSL 3.5");
+                return;
+            }
+            group = X25519;
         }
         Some(_) => {}
     }
@@ -288,6 +322,8 @@ fn live(ask_for_retry: bool, groups: Option<&str>, suite: &str) {
     conn.close();
     pump(&mut stream, &mut conn, |_| true);
     assert_eq!(conn.status(), Status::Closing);
+    let chosen = RECEIVED.with_borrow(|bytes| crate::connection_openssl::server_group(bytes));
+    assert_eq!(chosen, Some(group), "the group of the ServerHello");
     drop(stdin);
     drop(server);
 }

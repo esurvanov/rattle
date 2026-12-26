@@ -109,8 +109,8 @@ fn derive_secret(secret: &[u8; HASH_LEN], label: &[u8], transcript_hash: &Hash) 
     out
 }
 
-/// `HKDF-Extract(salt, ikm)` where both are 32 bytes.
-fn extract(salt: &[u8; HASH_LEN], ikm: &[u8; HASH_LEN]) -> [u8; HASH_LEN] {
+/// `HKDF-Extract(salt, ikm)` where the salt is 32 bytes and the input of any length.
+fn extract(salt: &[u8; HASH_LEN], ikm: &[u8]) -> [u8; HASH_LEN] {
     hkdf::extract(salt, ikm)
 }
 
@@ -128,15 +128,15 @@ impl EarlySecret {
         EarlySecret(extract(&[0u8; HASH_LEN], &[0u8; HASH_LEN]))
     }
 
-    /// Mixes in the shared secret of the key exchange (32 bytes for X25519 and for P-256) and gives the handshake
-    /// secret. The early secret is used up.
+    /// Mixes in the shared secret of the key exchange (32 bytes for X25519 and for P-256, 64 for X25519MLKEM768) and
+    /// gives the handshake secret. The early secret is used up.
     ///
     /// The caller must have refused an all-zero X25519 result before: RFC 9846 section 7.4.2 says an
     /// implementation "MUST check whether the computed Diffie-Hellman shared secret is the all-zero value and
     /// abort if so" (RFC 7748 section 6.1). `crypto::x25519::shared_secret` does that and returns
     /// `Error::LowOrderPoint`, and a secret that comes from anywhere else has to pass the same check. This
     /// function does not look at the value.
-    pub fn into_handshake(self, shared_secret: &[u8; HASH_LEN]) -> HandshakeSecret {
+    pub fn into_handshake(self, shared_secret: &[u8]) -> HandshakeSecret {
         let salt = derive_secret(&self.0, DERIVED, &empty_hash());
         HandshakeSecret(extract(&salt, shared_secret))
     }

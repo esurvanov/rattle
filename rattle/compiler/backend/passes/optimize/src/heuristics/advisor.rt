@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified by the Open Rattle contributors, 2026.
 
 //! Spends one function's fuel.
 
@@ -216,12 +217,13 @@ impl<'p, 'l> Advisor<'p, 'l> {
         requires finished { length finished.now ≡ length plan.now.choices }
     {
         let budget = plan.budget();
+        let kinds = budget.kinds_for(plan.id(node));
         Advisor {
             plan,
             finished,
             node,
             callers: &[],
-            may_inline: true,
+            may_inline: kinds > 0,
             has_fuel: true,
             may_split_large: true,
             may_pick: true,
@@ -333,6 +335,11 @@ impl<'p, 'l> Advisor<'p, 'l> {
         self.split_locals = self
             .split_locals
             .saturating_add(after.saturating_sub(before));
+    }
+
+    /// Whether the budget lets this function have the kind of step with this rank.
+    pub fn takes(&self, rank: u32) -> bool {
+        rank <= self.plan.budget().kinds_for(self.plan.id(self.node))
     }
 
     pub fn allows_pass(&mut self) -> bool {
