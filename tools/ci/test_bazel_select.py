@@ -588,6 +588,30 @@ class Run(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             self.assertEqual(B.run_shard(sh, "proofs", 1, t, runner=lambda cmd, cwd: 4), 4)
 
+    def run_with(self, kind, statuses):
+        """The verbs that one shard of `rattle` calls, and its status, when Bazel answers `statuses` in turn."""
+        calls, left = [], list(statuses)
+        sh = {"proofs": [], "tests": [], kind: [{"ws": "rattle", "labels": ["//compiler:verdicts"], "seconds": 5}]}
+        with tempfile.TemporaryDirectory() as t:
+            rc = B.run_shard(sh, kind, 1, t, runner=lambda cmd, cwd: calls.append(cmd) or (left.pop(0) if left else 0), free=lambda p: 100.0)
+        return [c[1] for c in calls], rc, calls
+
+    def test_proof_targets_without_a_test_are_decided_by_a_build(self):
+        verbs, rc, calls = self.run_with("proofs", [4, 0])
+        self.assertEqual((verbs, rc), (["test", "build"], 0))
+        pattern = [a for a in calls[0] if a.startswith("--target_pattern_file=")]
+        self.assertEqual([a for a in calls[1] if a.startswith("--target_pattern_file=")], pattern)
+
+    def test_that_build_can_fail_the_shard(self):
+        self.assertEqual(self.run_with("proofs", [4, 1])[:2], (["test", "build"], 1))
+
+    def test_a_failed_proof_is_not_asked_again(self):
+        for status in (1, 3):
+            self.assertEqual(self.run_with("proofs", [status])[:2], (["test"], status))
+
+    def test_a_test_shard_without_a_test_stays_red(self):
+        self.assertEqual(self.run_with("tests", [4])[:2], (["test"], 4))
+
     def test_a_workspace_without_a_lock_file_updates_it_instead_of_stopping(self):
         with tempfile.TemporaryDirectory() as t:
             self.assertEqual(B.lockfile_flag(t), "--lockfile_mode=update")
