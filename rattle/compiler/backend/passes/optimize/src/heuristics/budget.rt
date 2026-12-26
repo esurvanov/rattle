@@ -1,7 +1,10 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified by the Open Rattle contributors, 2026.
 
 //! How much the optimizer may do. Everything is counted in statements, so a build is deterministic.
+
+use base::ItemId;
 
 #[derive(Clone, Copy)]
 pub struct Budget {
@@ -31,6 +34,11 @@ pub struct Budget {
     pub passes: u32,
     /// The functions have no other callers.
     pub sees_all_calls: bool,
+    /// Only the functions whose hash, one of 2^20, is below this are optimized. It is for finding
+    /// which function a fault needs.
+    pub functions_below: u64,
+    /// How many of the kinds of step the last of those hashes gets, for finding which pass.
+    pub last_kinds: u32,
 }
 
 impl Budget {
@@ -48,6 +56,25 @@ impl Budget {
             split_depth: 8,
             passes: u32::MAX,
             sees_all_calls: false,
+            functions_below: u64::MAX,
+            last_kinds: u32::MAX,
         }
+    }
+
+    /// How many of the kinds of step the function with this id gets. Inlining is the first kind, and
+    /// the passes follow in the order of their ranks.
+    pub fn kinds_for(&self, id: ItemId) -> u32 {
+        if self.is_last(id) {
+            self.last_kinds
+        } else if id.to_bits() >> 44 < self.functions_below {
+            u32::MAX
+        } else {
+            0
+        }
+    }
+
+    /// Whether the function has the last hash below the limit.
+    pub fn is_last(&self, id: ItemId) -> bool {
+        (id.to_bits() >> 44).saturating_add(1) == self.functions_below
     }
 }

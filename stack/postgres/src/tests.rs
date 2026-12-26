@@ -13,6 +13,7 @@ use crate::login::{Login, Step};
 use crate::message::{decode_body, Backend, Column, Decoder, TxStatus};
 use crate::scram::{pbkdf2_sha256, Scram, MECHANISM};
 use crate::reuse::{self, Next, PoolOptions, Why};
+use crate::row::Row;
 use crate::{resolve, Config, Connection, Options, Pool, PoolError};
 use crypto::{ct, hmac_sha256, sha256};
 use std::io::{Read, Write};
@@ -328,7 +329,7 @@ fn each_message_is_decoded_to_what_the_docs_say() {
             row_description(&[("id", 23), ("name", 25)]),
             Backend::RowDescription(vec![Column { name: "id".into(), type_oid: 23 }, Column { name: "name".into(), type_oid: 25 }]),
         ),
-        (data_row(&[Some(b"1"), None, Some(b"")]), Backend::DataRow(vec![Some(b"1".to_vec()), None, Some(Vec::new())])),
+        (data_row(&[Some(b"1"), None, Some(b"")]), Backend::DataRow(Row::new(vec![Some(b"1".to_vec()), None, Some(Vec::new())]))),
         (frame(b'C', &cstr("INSERT 0 5")), Backend::CommandComplete("INSERT 0 5".into())),
         (frame(b'I', &[]), Backend::EmptyQuery),
         (frame(b's', &[]), Backend::PortalSuspended),
@@ -620,6 +621,36 @@ fn the_server_must_prove_itself_before_authentication_ok_counts() {
     assert!(matches!(l.on_message(Backend::ReadyForQuery(TxStatus::Idle)), Err(Error::Unusable)));
 }
 
+/// The server chooses the salt and the count, and it gets a proof that it can test guesses of the password against.
+/// With a small count each guess costs next to nothing, so a count below what PostgreSQL uses is refused.
+#[test]
+fn an_iteration_count_below_the_minimum_is_refused_before_a_proof_is_sent() {
+    let nonce = base64::encode(&[7u8; 18]);
+    let first = move |count: u32| format!("r={nonce}srv,s=W22ZaJ0SNY7soEsUEjb6gQ==,i={count}").into_bytes();
+    for count in [1, 2, 1000, 4095] {
+        let mut l = login(Some("pencil"));
+        l.on_message(sasl_offer()).unwrap();
+        assert!(matches!(l.on_message(Backend::AuthSaslContinue(first(count))), Err(Error::Auth(_))), "{count}");
+        // It stays failed.
+        assert!(matches!(l.on_message(Backend::AuthSaslContinue(first(4096))), Err(Error::Unusable)), "{count}");
+    }
+    for count in [4096, 4097, 10_000] {
+        let mut l = login(Some("pencil"));
+        l.on_message(sasl_offer()).unwrap();
+        assert!(matches!(l.on_message(Backend::AuthSaslContinue(first(count))), Ok(Step::Send(_))), "{count}");
+    }
+    // The same for a whole connection with the default options: nothing follows the client's first message.
+    let fake = Fake::start(move |p| {
+        p.startup();
+        p.send(&auth(10, b"SCRAM-SHA-256\0\0"));
+        assert_eq!(p.msg().0, b'p');
+        p.send(&auth(11, &first(1)));
+        assert!(p.closed(), "the client answered a count of 1 with a proof");
+    });
+    assert!(matches!(Connection::connect(&fake.config(), &options()), Err(Error::Auth(_))));
+    fake.finish();
+}
+
 #[test]
 fn a_sasl_request_needs_a_password_and_a_nonce() {
     assert!(matches!(login(None).on_message(sasl_offer()), Err(Error::Auth(_))));
@@ -629,7 +660,7 @@ fn a_sasl_request_needs_a_password_and_a_nonce() {
 
 #[test]
 fn sign_in_messages_out_of_order_are_protocol_errors() {
-    let early = [Backend::ReadyForQuery(TxStatus::Idle), Backend::AuthSaslContinue(vec![]), Backend::AuthSaslFinal(vec![]), Backend::DataRow(vec![]), Backend::ParseComplete];
+    let early = [Backend::ReadyForQuery(TxStatus::Idle), Backend::AuthSaslContinue(vec![]), Backend::AuthSaslFinal(vec![]), Backend::DataRow(Row::new(vec![])), Backend::ParseComplete];
     for message in early {
         assert!(matches!(login(Some("pw")).on_message(message.clone()), Err(Error::Protocol(_))), "{message:?}");
     }
@@ -653,6 +684,33 @@ fn notices_and_a_server_error_are_taken_at_any_point_of_signing_in() {
     assert_eq!(login(Some("x")).on_message(Backend::Error(e.clone())), Err(Error::Server(e)));
 }
 
+#[test]
+fn the_parameters_of_a_server_are_limited_and_a_later_value_replaces_an_earlier_one() {
+    let parameter = |name: String, value: String| Backend::ParameterStatus { name, value };
+    let mut l = login(None);
+    l.on_message(Backend::AuthOk).unwrap();
+    // One name said again and again is one parameter: its last value.
+    for n in 0..1000 {
+        assert_eq!(l.on_message(parameter("search_path".into(), format!("{n:01000}"))), Ok(Step::Continue));
+    }
+    assert_eq!(l.params, vec![("search_path".to_string(), format!("{:01000}", 999))]);
+    // New names are kept up to the limit, then the server is given up: it could send them until the deadline.
+    let taken = (0..10_000).take_while(|n| l.on_message(parameter(format!("p{n}"), "x".repeat(1000))).is_ok()).count();
+    assert!((200..300).contains(&taken), "{taken} parameters of 1,000 bytes were kept");
+    // Empty ones are not free.
+    let mut l = login(None);
+    l.on_message(Backend::AuthOk).unwrap();
+    let mut n = 0;
+    let end = loop {
+        n += 1;
+        match l.on_message(parameter(format!("{n}"), String::new())) {
+            Ok(_) if n < 100_000 => {}
+            end => break end,
+        }
+    };
+    assert_eq!(end, Err(Error::TooLarge("the parameters that the server reports")));
+}
+
 // ---- one answer ----
 
 fn limits() -> Limits {
@@ -673,7 +731,7 @@ fn columns(names: &[&str]) -> Backend {
 }
 
 fn row(values: &[&str]) -> Backend {
-    Backend::DataRow(values.iter().map(|v| Some(v.as_bytes().to_vec())).collect())
+    Backend::DataRow(Row::new(values.iter().map(|v| Some(v.as_bytes().to_vec())).collect()))
 }
 
 #[test]
@@ -688,7 +746,7 @@ fn an_answer_is_columns_rows_tag_and_ready() {
             Backend::Notice(ServerError::default()),
             row(&["1", "x"]),
             Backend::ParameterStatus { name: "n".into(), value: "v".into() },
-            Backend::DataRow(vec![None, Some(Vec::new())]),
+            Backend::DataRow(Row::new(vec![None, Some(Vec::new())])),
             Backend::CommandComplete("SELECT 2".into()),
             Backend::ReadyForQuery(TxStatus::InTransaction),
         ],
@@ -789,20 +847,20 @@ fn rows_and_bytes_over_the_limits_are_refused() {
 
 #[test]
 fn values_that_hold_nothing_still_count() {
-    // A row of NULLs and empty values is a few bytes on the wire and 24 bytes a value in memory.
+    // A row of NULLs and empty values is a few bytes on the wire and more in memory.
     let start = vec![Backend::ParseComplete, Backend::BindComplete, columns(&["a"; 100])];
     let mut e = Exchange::new(Limits { max_rows: 1000, max_bytes: 10 * crate::exchange::CELL_BYTES * 100 });
     feed(&mut e, start).unwrap();
     for _ in 0..10 {
-        e.on_message(Backend::DataRow(vec![None; 100])).unwrap();
+        e.on_message(Backend::DataRow(Row::new(vec![None; 100]))).unwrap();
     }
-    assert!(matches!(e.on_message(Backend::DataRow(vec![None; 100])), Err(Error::TooLarge(_))));
+    assert!(matches!(e.on_message(Backend::DataRow(Row::new(vec![None; 100]))), Err(Error::TooLarge(_))));
     let mut e = Exchange::new(Limits { max_rows: 1000, max_bytes: 10 * crate::exchange::CELL_BYTES * 100 });
     feed(&mut e, vec![Backend::ParseComplete, Backend::BindComplete, columns(&["a"; 100])]).unwrap();
     for _ in 0..10 {
-        e.on_message(Backend::DataRow(vec![Some(vec![]); 100])).unwrap();
+        e.on_message(Backend::DataRow(Row::new(vec![Some(vec![]); 100]))).unwrap();
     }
-    assert!(matches!(e.on_message(Backend::DataRow(vec![Some(vec![]); 100])), Err(Error::TooLarge(_))));
+    assert!(matches!(e.on_message(Backend::DataRow(Row::new(vec![Some(vec![]); 100]))), Err(Error::TooLarge(_))));
 }
 
 #[test]
@@ -814,7 +872,7 @@ fn typed_getters_read_text_and_say_what_is_wrong() {
             Backend::ParseComplete,
             Backend::BindComplete,
             columns(&["a", "b", "c", "d", "e"]),
-            Backend::DataRow(vec![Some(b"-42".to_vec()), Some(b"t".to_vec()), Some(b"caf\xc3\xa9".to_vec()), None, Some(b"\xff".to_vec())]),
+            Backend::DataRow(Row::new(vec![Some(b"-42".to_vec()), Some(b"t".to_vec()), Some(b"caf\xc3\xa9".to_vec()), None, Some(b"\xff".to_vec())])),
             Backend::CommandComplete("SELECT 1".into()),
             Backend::ReadyForQuery(TxStatus::Idle),
         ],
@@ -835,7 +893,7 @@ fn typed_getters_read_text_and_say_what_is_wrong() {
     assert_eq!(r.get_i32(5), Err(Error::NoColumn(5)));
     assert_eq!(r.get(4).unwrap(), Some(&b"\xff"[..]));
     // A number too big for the type is refused, not cut.
-    let big = crate::row::Row::new(vec![Some(b"2147483648".to_vec()), Some(b"9223372036854775808".to_vec())]);
+    let big = Row::new(vec![Some(b"2147483648".to_vec()), Some(b"9223372036854775808".to_vec())]);
     assert!(matches!(big.get_i32(0), Err(Error::BadValue(_))));
     assert_eq!(big.get_i64(0).unwrap(), Some(2147483648));
     assert!(matches!(big.get_i64(1), Err(Error::BadValue(_))));
@@ -1145,6 +1203,41 @@ fn a_session_signs_in_with_scram_asks_and_ends_in_order() {
     assert_eq!(rows.get(0).unwrap().get_i32(0).unwrap(), Some(42));
     assert_eq!(rows.get(0).unwrap().get_text(1).unwrap(), None);
     conn.close().unwrap();
+    fake.finish();
+}
+
+#[test]
+fn a_message_is_short_until_the_sign_in_is_done() {
+    // The list of mechanisms is the first thing that a server says: nothing has shown yet who it is. Each name of
+    // one letter is 2 bytes here and a `String` in the client, so the 16 MiB of `max_message` would be hundreds of MB there.
+    let mut names = b"SCRAM-SHA-256\0".to_vec();
+    names.extend(b"x\0".repeat(20_000));
+    names.push(0);
+    let fake = Fake::start(move |p| {
+        p.startup();
+        p.send(&auth(10, &names));
+        assert!(p.closed(), "the client answered an offer of 40 KB");
+    });
+    let result = Connection::connect(&fake.config(), &options());
+    assert!(matches!(result, Err(Error::TooLarge("a message from the server"))), "{:?}", result.err());
+    fake.finish();
+    // A caller's own limit counts too, and after the sign-in a row may be long.
+    let fake = Fake::start(|p| {
+        p.trust_login();
+        p.query();
+        p.answer(&[("t", 25)], &[vec![Some(&[b'x'; 100_000][..])]], "SELECT 1", b'I');
+        assert_eq!(p.msg().0, b'X');
+    });
+    let mut conn = connect(&fake);
+    assert_eq!(conn.query("SELECT t", &[]).unwrap().get(0).unwrap().get_text(0).unwrap().map(|t| t.len()), Some(100_000));
+    conn.close().unwrap();
+    fake.finish();
+    let fake = Fake::start(|p| {
+        p.startup();
+        p.send(&auth(10, b"SCRAM-SHA-256\0\0"));
+    });
+    let result = Connection::connect(&fake.config(), &Options { max_message: 10, ..options() });
+    assert!(matches!(result, Err(Error::TooLarge(_))), "{:?}", result.err());
     fake.finish();
 }
 

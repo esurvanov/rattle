@@ -10,7 +10,7 @@
 //! ```
 //!
 //! and `c` is `iterations`. The HMAC is keyed once and copied for each
-//! step, so a step costs three compression calls, not four. `iterations`
+//! step, so a step costs two compression calls, not four. `iterations`
 //! of 0 and an empty `out` are refused with an `Error`, and `out` is not
 //! touched then. Section 5.2, step 1, also refuses an `out` longer than
 //! `(2^32 - 1) * 32` bytes (128 GiB); this code does not check that length,
@@ -164,7 +164,9 @@ mod proved {
             if depth > 0 {
                 depth += braces;
                 after_clause = depth == 0;
-            } else if text.starts_with("requires ") || text.starts_with("ensures ") {
+            } else if text == "#[total]" || text == "#[never_panics]" {
+                // A mark for Rattle alone.
+            } else if ["requires ", "ensures ", "total_if ", "panics_only_if "].iter().any(|w| text.starts_with(w)) {
                 depth = braces;
                 after_clause = depth == 0;
             } else if after_clause && text == "{" {

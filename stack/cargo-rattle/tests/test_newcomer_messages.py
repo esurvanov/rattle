@@ -183,6 +183,8 @@ class UnknownCommand(Base):
                 code, _, err = self.run_in(self.work, given)
                 self.assertEqual(code, 2)
                 first = err.index("did you mean `%s`?" % near)
+                self.assertEqual(err.count("did you mean"), 1)
+                self.assertNotIn("maybe you meant", err)
                 self.assertLess(first, err.index("usage:"))
                 self.assertLess(first, err.index("choose from"))
                 self.assertIn("`%s`" % given, err.splitlines()[0])

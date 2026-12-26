@@ -1240,6 +1240,37 @@ fn a_proof_that_is_done_or_that_did_not_say_clears_the_goals_and_says_why() {
 
 #[cfg(unix)]
 #[test]
+fn a_successful_proof_says_what_was_taken_on_trust_and_what_was_proved_alone() {
+    let mut editor = Editor::started(&PROVE, &[], &[("src/lib.rt", LIB)], "{}");
+    let mut run = |fields: &str| {
+        let line = finished("proved").replace(r#""message":null"#, &format!(r#""message":null{fields}"#));
+        write(&editor, "goals.jsonl", &line);
+        editor.tell("textDocument/didSave", "src/lib.rt", "}");
+        run_ends(&mut editor).join("\n")
+    };
+    let all = run(r#","assumed":["getpid","write"],"assumed_may_lack":true,"alone":["spare"]"#);
+    assert!(all.contains("proved up to assumptions") && all.contains("getpid, write"), "{all}");
+    assert!(all.contains("may omit foreign functions") && all.contains("Libraries proved alone: spare"), "{all}");
+    assert!(!all.contains("everything is proved"), "{all}");
+
+    let named = run(r#","assumed":["getpid"]"#);
+    assert!(named.contains("Foreign functions taken on trust: getpid.") && !named.contains("may omit"), "{named}");
+    // A macro can hide every foreign function, so there need not be any names.
+    let hidden = run(r#","assumed_may_lack":true"#);
+    assert!(hidden.contains("may omit foreign functions") && !hidden.contains("getpid"), "{hidden}");
+    let library = run(r#","alone":["spare","low"]"#);
+    assert!(library.contains("spare, low") && library.contains("only on a whole program"), "{library}");
+    assert!(!library.contains("assumptions"), "{library}");
+    for fields in [r#","assumed":[null]"#, r#","assumed_may_lack":"true""#, r#","alone":"spare""#] {
+        let bad = run(fields);
+        assert!(bad.contains("did not tell what is proved"), "{fields}: {bad}");
+    }
+    let plain = run("");
+    assert!(plain.contains("The proof run ended: proved (") && !plain.contains("taken on trust"), "{plain}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_goal_that_is_outside_the_workspace_or_has_no_text_is_not_shown() {
     let mut editor = Editor::started(&PROVE, &[], &[("src/lib.rt", LIB), ("goals.jsonl", "")], "{}");
     let lines = [
@@ -1284,7 +1315,7 @@ fn the_lines_of_the_page_are_read_and_what_is_not_understood_is_counted() {
     let example = page.split("```json\n").nth(1).unwrap().split("```").next().unwrap();
     let report = read(example);
     assert_eq!(report.skipped, 0);
-    assert_eq!(report.end, Some(("refused".to_owned(), None)));
+    assert_eq!(report.end, Some(crate::goals::Verdict::Refused));
     let [goal] = report.goals.as_slice() else { panic!("{report:?}") };
     assert_eq!((goal.status, goal.declaration.as_str(), goal.name.as_str()), (Status::Refused, "midpoint", "overflow_add-result"));
     assert_eq!((goal.file.as_str(), goal.line, goal.column), ("src/main.rt", 8, 5));
@@ -1337,6 +1368,36 @@ fn hover_has_the_goal_the_facts_and_what_the_compiler_said() {
     assert!(text.starts_with("Goal `g` of `f` is open.\n\n```\na + 1 < 256\n```"), "{text}");
     assert!(text.contains("What may be used:\n\n- `requires` : ` a < 255 `"), "{text}");
     assert!(text.ends_with("`grind_qf`: the goal does not follow."), "{text}");
+}
+
+#[test]
+fn hover_distinguishes_values_at_a_goal_from_a_run_of_the_program() {
+    let page = include_str!("../../cargo-rattle/PROVE-JSON.md");
+    let example = page.split("```json\n").nth(1).unwrap().lines().next().unwrap();
+    let shown = hover(&read(example).goals[0]);
+    assert!(shown.contains("Values from the prover (no run to report)"), "{shown}");
+    assert!(shown.contains("a = 2147483648, b = 2147483648") && shown.contains("an invariant or a `requires` is missing"), "{shown}");
+
+    let line = goal_line("src/lib.rt", 2, 5, "refused", "returns", false);
+    let show = |entry: &str| {
+        let with_values = format!(r#"{},"broken_by":{entry}}}"#, line.strip_suffix('}').unwrap());
+        hover(&read(&with_values).goals[0])
+    };
+    for (outcome, holds, expected) in [
+        ("returned", "false", "failed for this call"),
+        ("returned", "true", "held for this call"),
+        ("returned", "null", "could not be evaluated"),
+        ("panicked", "null", "call panicked"),
+        ("ended", "null", "call ended with a failure"),
+    ] {
+        let shown = show(&format!(r#"{{"how":"ran","ran":{{"outcome":"{outcome}","holds":{holds}}},"text":"I ran `f(0)`."}}"#));
+        assert!(shown.contains(expected) && shown.contains("`` I ran `f(0)`. ``"), "{shown}");
+        assert!(!shown.contains("no run to report"), "{shown}");
+    }
+    let plain = hover(&read(&line).goals[0]);
+    for entry in ["null", r#"{"how":"ran","ran":null,"text":"no run"}"#, r#"{"how":"unknown","text":"unknown"}"#] {
+        assert_eq!(show(entry), plain);
+    }
 }
 
 #[test]

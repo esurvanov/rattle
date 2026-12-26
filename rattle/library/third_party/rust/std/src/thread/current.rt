@@ -8,7 +8,6 @@ use core::sync::atomic::AtomicUsize;
 use core::time::Duration;
 use crate::alloc::Global;
 use crate::fmt::{self, Debug, Formatter};
-use crate::os::linux;
 use crate::string::String;
 use crate::sync::Arc;
 use crate::third_party::parker::token::Token;
@@ -52,6 +51,11 @@ impl Thread {
         self.0.token.unpark();
     }
 
+    /// Makes the calling thread the main one. `enter_main` does so before any code of the program runs.
+    pub(crate) fn mark_as_main() {
+        IS_UNNAMED_MAIN.replace(true);
+    }
+
     /// Makes this the current thread. A new thread does so first, so that `CURRENT` is dropped late.
     pub(crate) fn enter(self) {
         CURRENT.replace(Some(self));
@@ -70,26 +74,16 @@ impl Debug for Thread {
 access::thread_local! {
     #[uses(Global)]
     static CURRENT: Option<Thread> = None;
+
+    /// Whether this thread runs `main` and has no handle yet.
+    static IS_UNNAMED_MAIN: bool = false;
 }
 
-/// Whether this is the thread that the process started with. Linux gives that one the process's own number, and
-/// foreign code may have started any other, so having spawned none says nothing.
-#[partial]
-#[never_panics]
-#[unconfined]
-fn is_initial() -> bool {
-    linux::gettid() == linux::getpid()
-}
-
-/// It reads a thread local, so another one's destructor may come too late to call it. The first call on a thread
-/// that `spawn` didn't name asks Linux whether it is the main thread.
-#[partial]
-#[never_panics]
-#[unconfined]
+/// It reads a thread local, so another one's destructor may come too late to call it.
 pub fn current() -> Thread {
     let thread = match CURRENT.replace(None) {
         Some(thread) => thread,
-        None if is_initial() => Thread::new(Some(String::from("main"))),
+        None if IS_UNNAMED_MAIN.replace(false) => Thread::new(Some(String::from("main"))),
         None => Thread::new(None),
     };
     CURRENT.replace(Some(thread.clone()));
@@ -98,7 +92,6 @@ pub fn current() -> Thread {
 
 /// Waits for an `unpark`, unless there has been one since the last call.
 #[partial]
-#[unconfined]
 pub fn park()
     panics_only_if { ⊥ }
 {
@@ -107,9 +100,6 @@ pub fn park()
 }
 
 /// The same, for at most this long. It may return sooner for no reason.
-#[partial]
-#[never_panics]
-#[unconfined]
 pub fn park_timeout(timeout: Duration) {
     let Thread(state) = current();
     state.token.park_timeout(timeout);

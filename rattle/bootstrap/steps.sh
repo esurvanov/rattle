@@ -169,14 +169,23 @@ hash_logic() {
 
 # compile_with_antt OUTPUT. Each job takes up to 4 GiB.
 compile_with_antt() {
-  local crate dependency fit
-  for crate in $(crates compiler/cli/bootstrap); do
-    echo "$(name "$crate") $PWD/$(root "$crate")" $(for dependency in $(dependencies "$crate"); do name "$dependency"; done)
-  done > "$1.crates"
-
-  fit=$(awk '/^MemAvailable/ { print ($2 < 4.3e6 ? 1 : int($2 / 4.3e6)) }' /proc/meminfo)
-  JOBS=${JOBS:-$((fit < $(nproc) ? fit : $(nproc)))} WORK=$PWD/$1.work SKIPPED=$PWD/bootstrap/skipped UNCOMPILED=$PWD/bootstrap/uncompiled \
+  write_manifest $(crates compiler/cli/bootstrap) > "$1.crates"
+  JOBS=${JOBS:-$(jobs_that_fit)} WORK=$PWD/$1.work SKIPPED=$PWD/bootstrap/skipped UNCOMPILED=$PWD/bootstrap/uncompiled \
     reference/stage0/stage0.sh --unproved "$1.crates" "$1"
+}
+
+# write_manifest CRATE...: the lines that stage0.sh reads, for crates listed each after its dependencies.
+write_manifest() {
+  local crate dependency
+  for crate; do
+    echo "$(name "$crate") $PWD/$(root "$crate")" $(for dependency in $(dependencies "$crate"); do name "$dependency"; done)
+  done
+}
+
+jobs_that_fit() {
+  local fit
+  fit=$(awk '/^MemAvailable/ { print ($2 < 4.3e6 ? 1 : int($2 / 4.3e6)) }' /proc/meminfo)
+  echo $((fit < $(nproc) ? fit : $(nproc)))
 }
 
 # A compiler may be hostile, so a link or a folder that it left is never moved, copied or followed.

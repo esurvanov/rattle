@@ -158,6 +158,17 @@ impl Header {
     }
 }
 
+/// `value` with each run of spaces inside it as one space.
+fn one_space(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        if c != ' ' || !out.ends_with(' ') {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Builds the canonical request and returns it with the signed headers list.
 ///
 /// `method` is the HTTP method (uppercase).
@@ -176,15 +187,16 @@ fn canonical_request(
     sorted.sort_by(|a, b| a.name.cmp(&b.name));
     let mut canonical_headers = String::new();
     let mut signed_headers = String::new();
-    for (i, h) in sorted.iter().enumerate() {
+    // One line for each name: the values of a header given twice are joined
+    // with a comma, and a run of spaces inside a value counts as one.
+    for (i, same) in sorted.chunk_by(|a, b| a.name == b.name).enumerate() {
         if i > 0 {
             signed_headers.push(';');
         }
-        signed_headers.push_str(&h.name);
-        canonical_headers.push_str(&h.name);
-        canonical_headers.push(':');
-        canonical_headers.push_str(&h.value);
-        canonical_headers.push('\n');
+        let name = &same[0].name;
+        let values: Vec<String> = same.iter().map(|h| one_space(&h.value)).collect();
+        signed_headers.push_str(name);
+        canonical_headers.push_str(&format!("{name}:{}\n", values.join(",")));
     }
     let request = format!(
         "{method}\n{uri}\n{query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
@@ -277,6 +289,10 @@ pub fn sign(
 ///
 /// The payload hash is `UNSIGNED-PAYLOAD`: the body is not signed, so this
 /// is for GET and HEAD requests where there is no body to protect.
+///
+/// With `credentials.session_token` the parameters hold it, as
+/// `X-Amz-Security-Token`, and the signature covers it, as Amazon S3 asks.
+/// Whoever has the URL can read the token. It is no use without the secret key.
 #[allow(clippy::too_many_arguments)]
 pub fn presign(
     credentials: &Credentials,
@@ -308,6 +324,9 @@ pub fn presign(
     all_params.push(Param { key: "X-Amz-Date".into(), value: amz_date.clone() });
     all_params.push(Param { key: "X-Amz-Expires".into(), value: expires.to_string() });
     all_params.push(Param { key: "X-Amz-SignedHeaders".into(), value: "host".into() });
+    if let Some(token) = &credentials.session_token {
+        all_params.push(Param { key: "X-Amz-Security-Token".into(), value: token.clone() });
+    }
 
     let query_string = encode_query(&all_params);
     let (canonical, _signed) = canonical_request(method, uri, &query_string, &[host_header], UNSIGNED_PAYLOAD);

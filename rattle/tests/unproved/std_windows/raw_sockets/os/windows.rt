@@ -1,0 +1,13 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The modules of `std::os::windows` that the program runs, copied here by the test script, as they are in `std`.
+
+pub mod consts;
+pub mod io;
+
+pub mod net {
+    mod descriptor;
+
+    pub use descriptor::{descriptor_of, socket_of};
+}

@@ -1,0 +1,32 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! `std::os::windows::io`: the sockets of `std::net` as Windows' `SOCKET`s, for a program that calls Winsock itself.
+//! The descriptor that `as_raw_fd` gives is not that number: it is the `SOCKET` plus 1 (see `net/descriptor.rt`), so
+//! `as_raw_socket` takes the 1 off, as `std` does before its own calls of Winsock.
+
+use crate::net::{TcpListener, TcpStream, UdpSocket};
+use crate::os::fd::AsRawFd;
+use crate::os::windows::consts::INVALID_SOCKET;
+use crate::os::windows::net::socket_of;
+
+/// `SOCKET` of `winsock2.h`.
+pub type RawSocket = u64;
+
+pub trait AsRawSocket {
+    /// The socket stays the owner's, which closes it. If the owner was made from a descriptor that is no socket (by
+    /// `From<OwnedFd>` or `from_raw_fd`), this is `INVALID_SOCKET`, which Winsock refuses.
+    fn as_raw_socket(&self) -> RawSocket;
+}
+
+macro_rules! socket_impls {
+    ($($T:ident)*) => {
+        $(impl AsRawSocket for $T {
+            fn as_raw_socket(&self) -> RawSocket {
+                socket_of(self.as_raw_fd().cast_unsigned()).unwrap_or(INVALID_SOCKET) as u64
+            }
+        })*
+    };
+}
+
+socket_impls! { TcpStream TcpListener UdpSocket }

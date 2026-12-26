@@ -144,8 +144,9 @@ For the maintainer:
 4. May `/stack/crypto/` and `/stack/tls/` get an owner, and who reviews?
 5. Is the s2n-bignum spike wanted?
 6. Is a separate RFC on a timing theorem for `asm fn` wanted? Until then, may a README say "tested constant time"?
-7. Post-quantum (X25519MLKEM768) and P-384: in this RFC or later?
+7. Post-quantum (X25519MLKEM768) and P-384: in this RFC or later? (X25519MLKEM768 is done, see Revisions.)
 
 # Revisions
 
 - 2026-12-19: first draft.
+- 2026-12-25: the hybrid group X25519MLKEM768 ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)) is no longer left out: server and client prefer it, X25519 and P-256 stay. It protects recorded traffic against a later quantum computer; certificates and signatures stay classical. Tested, not proved, no outside review.

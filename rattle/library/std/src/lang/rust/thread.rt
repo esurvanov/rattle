@@ -21,7 +21,6 @@ const LEAST_STACK_BYTES: usize = 65536;
 pub type Result<T> = core::result::Result<T, Infallible>;
 
 #[partial]
-#[unconfined]
 pub fn spawn<F, T>(work: F) -> JoinHandle<T>
 where
     F: FnOnce() -> T + Unconditional + Send + 'static,
@@ -39,9 +38,6 @@ struct Shared<T> {
 
 impl<T: Drop> Shared<T> {
     /// The handle's copy, and the thread's.
-    #[partial]
-    #[never_panics]
-    #[unconfined]
     fn pair(name: Option<String>) -> (Shared<T>, Shared<T>) {
         // A parent is numbered before its child.
         thread::current();
@@ -127,7 +123,6 @@ impl Builder {
     }
 
     #[partial]
-    #[unconfined]
     pub fn spawn<F, T>(self, work: F) -> io::Result<JoinHandle<T>>
     where
         F: FnOnce() -> T + Unconditional + Send + Drop + 'static,
@@ -140,7 +135,6 @@ impl Builder {
     }
 
     #[partial]
-    #[unconfined]
     pub fn spawn_scoped<'scope, 'env, F, T>(
         self,
         scope: &Scope<'scope, 'env>,
@@ -195,7 +189,6 @@ impl<'scope, 'env> Scope<'scope, 'env> {
     }
 
     #[partial]
-    #[unconfined]
     pub fn spawn<F, T>(&self, work: F) -> ScopedJoinHandle<'scope, T>
     where
         F: FnOnce() -> T + Unconditional + Send + 'scope,

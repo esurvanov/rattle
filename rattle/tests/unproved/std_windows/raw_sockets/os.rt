@@ -1,0 +1,8 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+pub mod windows;
+
+pub mod fd {
+    pub use std::os::fd::AsRawFd;
+}

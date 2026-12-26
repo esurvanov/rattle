@@ -1,0 +1,6 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Rust's kind `framework` is for macOS, which is no target here.
+#[link(name = "a", kind = "framework")]
+unsafe extern "C" {}

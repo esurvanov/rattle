@@ -113,8 +113,8 @@ class Selection(unittest.TestCase):
         self.assertTrue(p["full"])
         self.assertTrue(p["antt"]["all"])
 
-    def test_the_winget_script_runs_the_scripts_job(self):
-        for path in ("rattle/bootstrap/release/winget.py", "rattle/bootstrap/release/test_winget.py"):
+    def test_the_release_scripts_run_the_scripts_job(self):
+        for path in ("rattle/bootstrap/release/winget.py", "rattle/bootstrap/release/test_winget.py", "rattle/bootstrap/release.sh"):
             with self.subTest(path=path):
                 self.assertTrue(plan([path])["scripts"])
 
@@ -288,8 +288,7 @@ class Workflow(unittest.TestCase):
 
     def test_ci_ok_runs_even_when_a_job_failed_or_was_cancelled(self):
         block = self.text[self.text.index("\n  ci-ok:\n"):]
-        # always() alone, but for the run that an edit of the text starts (see BaseChange in test_workflow_rules.py)
-        self.assertRegex(block, r"if: \$\{\{ always\(\) && \(github\.event\.action != 'edited' \|\| github\.event\.changes\.base != null\) \}\}")
+        self.assertIn("\n    if: ${{ always() }}\n", block)
 
     def test_the_planner_and_the_gate_come_from_the_base_of_the_change(self):
         plan_job = self.text[self.text.index("\n  plan:\n"):self.text.index("\n  stage1-repo:\n")]

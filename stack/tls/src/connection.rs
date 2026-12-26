@@ -1,5 +1,6 @@
-//! The server side of one TLS 1.3 connection (RFC 9846) with `TLS_CHACHA20_POLY1305_SHA256`, X25519 and one
-//! signature key, as a state machine: bytes in, bytes out, application data both ways. No socket, no clock, no
+//! The server side of one TLS 1.3 connection (RFC 9846) with `TLS_CHACHA20_POLY1305_SHA256` or
+//! `TLS_AES_128_GCM_SHA256`, X25519MLKEM768 or X25519 key exchange (the order and the reasons:
+//! [`negotiate`](crate::negotiate)) and one signature key, as a state machine: bytes in, bytes out, application data both ways. No socket, no clock, no
 //! randomness of its own: the caller gives bytes and a [`Random`], and the key signs through a [`Signer`].
 //!
 //! ```text
@@ -10,7 +11,7 @@
 //! # States
 //!
 //! `Start` (a `ClientHello` may come) -> `WaitFinished` (our flight is written; the client's `Finished` may come)
-//! or, for a hello without a share for X25519, -> `RetryWait` (a HelloRetryRequest is written; the second
+//! or, for a hello without a share for the group that is taken, -> `RetryWait` (a HelloRetryRequest is written; the second
 //! `ClientHello` may come) -> `WaitFinished`; then `Connected` (application data); `Failed` from anywhere. The
 //! flight (ServerHello, the dummy `change_cipher_spec` of Appendix E.4 if the client's session id was not empty
 //! and none was written after a HelloRetryRequest, EncryptedExtensions, Certificate, CertificateVerify,
@@ -29,9 +30,12 @@
 //! and an `update_requested` is answered once, however many came in one `receive`, before any application data of
 //! ours. Our own update (`update_not_requested`) is sent before a write that would be the `rekey_after`-th record
 //! or later under one key (2^24: far below 2^64, a margin and not a need, since section 5.5 gives ChaCha20-Poly1305
-//! no earlier limit); a write of several records counts all of them. At 2^48 - 1 updates of ours nothing more is
+//! no earlier limit; an AES-GCM key seals 2^24 records at most, and the update also goes before a write that would
+//! leave no room for it under such a key, whatever `rekey_after` says); a write of several records counts all of
+//! them. At 2^48 - 1 updates of ours nothing more is
 //! sent: no update of our own and no answer. `close()` before the handshake is done ends it (nothing more is read,
 //! no flight is written); after the peer's `close_notify` everything is dropped; after ours no `KeyUpdate` is sent.
+//! `abort()` ends it with the alert `internal_error`: for data that stops short of its end.
 //!
 //! # What each state takes
 //!
@@ -66,12 +70,12 @@
 //!   `limits.write_queue` (2^16), so that a peer that only sends records that we answer cannot make us queue
 //!   without bound. A record that is being taken may pass the limit by at most 2^14.
 //! * `write` takes only what fits under `limits.write_queue` and says how many bytes; none before `Connected`.
-//! * The flight is under 2^16 + 1 KB for a chain of at most 2^16 - 1 bytes (the chain is the caller's: it is
+//! * The flight is under 2^16 + 2.5 KB for a chain of at most 2^16 - 1 bytes (the chain is the caller's: it is
 //!   written as it is, and a longer one only makes a longer flight).
 //! * Every sum is of constants below 2^20 and of lengths of buffers that exist, in `usize`.
 //!
 //! Nothing here branches on a secret value. The `Finished` check is `FinishedKey::verify`, constant time; the
-//! all-zero X25519 result is refused by `crypto::x25519::shared_secret` (section 7.4.2).
+//! all-zero X25519 result is refused by `crypto::x25519::shared_secret` (section 7.4.2), in the hybrid too.
 //!
 //! Status: plain Rust, tested with a client written for the tests and against `openssl s_client`. Not proved,
 //! no outside review: do not put it in front of the internet.
@@ -83,10 +87,11 @@ use crate::client_hello::ClientHello;
 use crate::error::{Alert, AlertDescription, Error, Result};
 use crate::extension::{self, types, Extension, KeyShareEntry};
 use crate::handshake::{self, types as handshake_types, Message};
-use crate::negotiate::{self, Choice, Outcome, Policy};
+use crate::negotiate::{self, Choice, ClientShare, Outcome, Policy};
 use crate::recordlayer::{Event, RecordLayer};
-use crate::schedule::{EarlySecret, FinishedKey, Hash, TrafficSecret, Transcript};
+use crate::schedule::{EarlySecret, FinishedKey, Hash, Suite, TrafficSecret, Transcript};
 use crate::server::{self, CertificateEntryOut, ServerHelloOut};
+use crypto::mlkem768;
 
 /// A source of random bytes, per connection (see [`SystemRandom`]; the tests script one).
 pub trait Random: Send {
@@ -362,8 +367,10 @@ impl ServerConnection {
         let n = data.len().min(room);
         if n > 0 {
             // Our own update, before the key has written `rekey_after` records (a write of several records may
-            // pass that by at most `write_queue / 2^14`).
-            if self.sent_records >= self.config.limits.rekey_after {
+            // pass that by at most `write_queue / 2^14`), or while this write and it both still fit under an AES-GCM
+            // key: the update is itself a record under the old key.
+            let records = n.div_ceil(MAX_RECORD) as u64;
+            if self.sent_records >= self.config.limits.rekey_after || self.layer.records_left() <= records {
                 if let Err(error) = self.send_update() {
                     return Err(self.fail(error));
                 }
@@ -374,6 +381,12 @@ impl ServerConnection {
             self.sent_records += n.div_ceil(MAX_RECORD) as u64;
         }
         Ok(n)
+    }
+
+    /// The record layer, for the tests of the limit of a key.
+    #[cfg(test)]
+    pub(crate) fn layer_mut(&mut self) -> &mut RecordLayer {
+        &mut self.layer
     }
 
     /// Ends our side: queues `close_notify` (section 6.1) and takes no more `write`. Reading goes on.
@@ -388,6 +401,15 @@ impl ServerConnection {
         }
         // (a write can fail only for a used up sequence number: the connection is over anyway)
         let _ = self.layer.write_alert(Alert::close_notify());
+    }
+
+    /// Ends our side short: queues the alert `internal_error` where `close` queues `close_notify`, so that the peer
+    /// does not take what it has read for the whole (section 6.2: an error alert ends the connection at once).
+    /// `reason` is what `status` says from then on. Nothing after `close` or a failure, which have had their alert.
+    pub fn abort(&mut self, reason: &'static str) {
+        if self.failed.is_none() && !self.we_closed {
+            self.fail(internal(reason));
+        }
     }
 
     /// The transport ended: `Ok` if the peer's `close_notify` came first.
@@ -570,8 +592,8 @@ impl ServerConnection {
     fn retry(&mut self, message: &Message, hello: &ClientHello<'_>, group: u16) -> Result<()> {
         let mut transcript = Transcript::after_retry_of(message.as_bytes())
             .map_err(|_| internal("the transcript refused a ClientHello"))?;
-        let request =
-            server::write_hello_retry_request(hello.legacy_session_id, negotiate::CIPHER_SUITE, Some(group), None)?;
+        let suite = negotiate::cipher_suite(hello).ok_or_else(|| internal("a retry with no suite"))?;
+        let request = server::write_hello_retry_request(hello.legacy_session_id, suite, Some(group), None)?;
         transcript.add(&request).map_err(|_| internal("the transcript refused a HelloRetryRequest"))?;
         self.layer.write_handshake(&request)?;
         if !hello.legacy_session_id.is_empty() {
@@ -600,15 +622,27 @@ impl ServerConnection {
         let mut secret = [0u8; 32];
         self.random.fill(&mut server_random).map_err(|_| internal("no random bytes"))?;
         self.random.fill(&mut secret).map_err(|_| internal("no random bytes"))?;
-        let public = crypto::x25519::public_key(&secret);
-        let shared = crypto::x25519::shared_secret(&secret, &choice.share)
-            .map_err(|_| Error::illegal("the X25519 result is all zeros"))?;
+        let own = crypto::x25519::public_key(&secret);
+        let x25519 = |peer: &[u8; 32]| {
+            crypto::x25519::shared_secret(&secret, peer).map_err(|_| Error::illegal("the X25519 result is all zeros"))
+        };
+        // Our share and the shared secret. The hybrid has ML-KEM first in both (RFC 10024 sections 4.2 and 4.3).
+        let (public, shared) = match &choice.share {
+            ClientShare::X25519(peer) => (own.to_vec(), x25519(peer)?.to_vec()),
+            ClientShare::Hybrid(key, peer) => {
+                let mut message = [0u8; 32];
+                self.random.fill(&mut message).map_err(|_| internal("no random bytes"))?;
+                let (ciphertext, secret) = mlkem768::encapsulate(key, &message)
+                    .ok_or_else(|| Error::illegal("the ML-KEM key fails the check of FIPS 203"))?;
+                ([&ciphertext[..], &own].concat(), [secret, x25519(peer)?].concat())
+            }
+        };
 
         let server_hello = server::write_server_hello(&ServerHelloOut {
             random: &server_random,
             legacy_session_id_echo: hello.legacy_session_id,
             cipher_suite: choice.cipher_suite,
-            key_share: Some(KeyShareEntry { group: choice.group, key_exchange: &public }),
+            key_share: Some(KeyShareEntry { group: choice.share.group(), key_exchange: &public }),
             pre_shared_key: None,
         })?;
         self.transcript.add(&server_hello).map_err(|_| internal("the transcript refused a ServerHello"))?;
@@ -645,6 +679,8 @@ impl ServerConnection {
 
         // Writing: the hello in the clear, the compatibility record if the client asked for that mode, then the
         // rest under the handshake keys, then the application keys.
+        let suite = Suite::from_code(choice.cipher_suite).ok_or_else(|| internal("a suite with no cipher"))?;
+        self.layer.set_suite(suite);
         self.layer.set_read_keys(&client_secret)?;
         self.layer.write_handshake(&server_hello)?;
         if !hello.legacy_session_id.is_empty() && !self.ccs_written {

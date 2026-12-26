@@ -7,6 +7,8 @@
 type Three = extern "system" fn(u64, u64, u64) -> u64;
 type Mixed = extern "system" fn(f64, u32, f64, u8, u64, u64, u64) -> f64;
 
+// The name is checked and then dropped, and these functions come from the image. Here it can be any.
+#[link(name = "system_c")]
 unsafe extern "system" {
     safe fn sys_add3(a: u64, b: u64, c: u64) -> u64;
     safe fn sys_many(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64) -> u64;

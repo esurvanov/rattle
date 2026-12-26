@@ -12,7 +12,7 @@ static void *ask(void *name) {
     return NULL;
 }
 
-// Neither thread is the main one, though both ask before it does and before any Rattle `spawn`.
+// No thread here runs a Rattle `main`, so none is called `main`, whichever asks first. Rust does the same.
 int main(void) {
     pthread_t threads[2];
     uint32_t names[2] = {9, 9};
@@ -23,5 +23,5 @@ int main(void) {
         if (pthread_join(threads[index], NULL)) return 2;
     }
     if (names[0] != 0 || names[1] != 0) return 3;
-    return my_name() == 1 ? 0 : 4;
+    return my_name() == 0 ? 0 : 4;
 }

@@ -62,6 +62,23 @@ pub extern "win64" fn thread_start(parameter: usize) -> u32 { .. }
 
 An import can end its parameters with `...` as for `"C"`. A block of `"win64"` must be `unsafe`. No other convention of Windows (`"win32"`, `"stdcall"`, `"fastcall"`) is accepted. The tests that follow Microsoft's rules run on Linux, with a C compiler's `ms_abi`: [`tests/ffi/win64`](../../../../tests/ffi/win64) and [`tests/errors/foreign`](../../../../tests/errors/foreign).
 
+### `#[link(..)]`
+
+```rattle
+#[link(name = "ws2_32")]
+unsafe extern "system" {
+    fn WSAPoll(fds: *mut PollFd, count: u32, timeout: i32) -> i32;
+}
+```
+
+As in Rust, a block of `"C"`, `"system"` or `"win64"` can name the library of its functions. The name is checked and then dropped: a build for Windows takes the functions of a `"win64"` block from the closed list of Windows functions and those of a `"C"` block from the DLL of `--image`, and a build for Linux takes all of them from the image. So what a name could promise and not keep is refused:
+
+- A `"win64"` block, and in a build for Windows a `"system"` one, has to name a library of the closed list: `bcryptprimitives`, `iphlpapi`, `kernel32` or `ws2_32`, in capitals or not, and without `.dll`. The function may be in another one of them, as in Rust. Functions of your own DLL go in a `"C"` block, whose name can be any. For a `"win64"` block this holds in a build for Linux too, since `link_windows` can link its object for Windows and no longer knows the name. If the functions are in a Linux image, leave the attribute out. Only an attribute that the build reads is checked. One that a false condition removes from a `.rs` file is not, such as `#[cfg_attr(windows, link(name = "mylib"))]` in a build for Linux, or `#[cfg_attr(feature = "own", link(name = "mylib"))]` in any build without that feature. Neither is one in `NAME.windows.rt` in a build for Linux, which reads `NAME.rt`. If the object is then linked for Windows, a function of the block that the closed list has comes from Windows' own DLL and not from `mylib`, and nothing reports it. So write the `#[link(..)]` without a condition. To compile for Windows (`--target x86_64-windows`) what you link for Windows helps too, unless the condition is false there as well, as that of a missing feature is.
+- `kind = "raw-dylib"` binds the functions to the library that it names, so the list has to have each of them in that one. It is for these blocks only, once on each, and only in a build for Windows (`--target x86_64-windows`): a build for Linux refuses it on a `"win64"` block too.
+- `kind = "dylib"` is the same as no kind. Other kinds, `modifiers` and `import_name_type` are refused.
+
+The tests are [`tests/errors/foreign/link.rt`](../../../../tests/errors/foreign/link.rt) and the `link_*.rt` beside it, and `link/`, `raw_sockets/`, `windows/raw_sockets.rt` and `windows/net/raw_numbers.rt` in `tests/unproved/std_windows`. [`tests/windows/imports`](../../../../tests/windows/imports) links for Windows what was compiled for Linux.
+
 ### `"system"`
 
 ```rattle
@@ -121,7 +138,7 @@ rattle link --unproved --crate-name app --output app --image image OBJECTS..
 
 The objects may be [specialized or at O3](../../README.md#o3). For Rust, link the image with rustc, from a `#![no_main]` root that has each crate's shims. To strip a program, strip its image, since `strip` breaks the joined file. That file keeps the image's build id, so programs that share an image share an id.
 
-libc starts the process, and each Rattle thread is a pthread. A program ends by libc's `exit`, which runs C's handlers and destructors while other threads go on and may still call foreign code. Nothing keeps two threads from calling it at once.
+libc starts the process, and each Rattle thread is a pthread. A program ends by libc's `exit`, which runs C's handlers and destructors while other threads go on and may still call foreign code. Nothing keeps two threads from calling it at once. Only the child of a `std::process::Command` whose program can't start ends at once instead, since its streams and handlers are copies of the parent's.
 
 Foreign code runs on its caller's stack, which has a guard below it. It can count on `--foreign-stack` bytes there (`foreign_stack` in Bazel), 100 KiB by default. The room is never under 4,112 bytes, which the runtime needs. libc's `pthread_create` and `exit` and C's signal handlers run in it too, and code that needs more may fault at the guard. A verdict doesn't print the size. For `main` the room comes out of `ulimit -s`, so a program traps as it starts if it doesn't fit. In a spawned thread, that isn't the stack that libc reports. libc maps that one too, so a spawn fails if `ulimit -s` is more than Linux gives. Foreign code mustn't raise that limit before `main`. Rattle starts with its `main`, so a call from one of C's constructors panics.
 

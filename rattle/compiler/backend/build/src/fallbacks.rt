@@ -1,8 +1,10 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified by the Open Rattle contributors, 2026.
 
 //! The functions that a build left less optimized than the rest.
 
+use crate::Optimizer;
 use base::{ItemId, Name};
 use codegen::{Named, Unit};
 use fallback::{Cause, Fallback, Loss};
@@ -35,6 +37,11 @@ const CROWDED: Cause = Cause {
 const NOT_INLINED: Cause = Cause {
     pass: MIR_PASSES,
     reason: "it recurses, or is too large for this call",
+};
+
+const LAST_UNDER_LIMIT: Cause = Cause {
+    pass: "--opt-functions",
+    reason: "it is the last that the limit lets the MIR optimizer treat",
 };
 
 const NOT_DECLARED: Cause = Cause {
@@ -136,6 +143,24 @@ pub(crate) fn add_undeclared(
         'copies: for copy in run.exposed() {
             if !room.takes(copy) {
                 add(copy.name(), Loss::Unspecialized, NOT_DECLARED, out);
+            }
+        }
+    }
+}
+
+/// Names the function at the limit of `--opt-functions`, which may since have been inlined away.
+pub(crate) fn add_limited(
+    rewrites: &[Rewrite],
+    optimizer: Option<Optimizer>,
+    out: &mut Vec<Fallback>,
+) {
+    let Some(optimizer) = optimizer else {
+        return;
+    };
+    'runs: for run in rewrites {
+        'changed: for named in run.changed() {
+            if optimizer.budget.is_last(named.id()) {
+                add(named.name(), Loss::PartlySimplified, LAST_UNDER_LIMIT, out);
             }
         }
     }

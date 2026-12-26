@@ -6,7 +6,7 @@
 mod tests {
     use std::sync::Arc;
 
-    use crate::builder::{Hello, X25519};
+    use crate::builder::{Hello, HYBRID, SECP256R1, X25519};
     use crate::connection::harness::*;
     use crate::connection::*;
     use crate::error::Alert;
@@ -16,10 +16,11 @@ mod tests {
     use crate::plaintext::ContentType;
     use crate::record::Sealer;
     use crate::recordlayer::{Event, RecordLayer};
-    use crate::schedule::{EarlySecret, TrafficSecret};
+    use crate::schedule::{EarlySecret, Suite, TrafficSecret};
     use crate::schedule::{HandshakeSecret, MainSecret};
     use crate::server;
     use crate::AlertDescription as A;
+    use crypto::mlkem768;
 
     fn rec(ty: u8, body: &[u8]) -> Vec<u8> {
         let mut out = vec![ty, 3, 3, (body.len() >> 8) as u8, body.len() as u8];
@@ -31,6 +32,8 @@ mod tests {
     struct Client {
         layer: RecordLayer,
         secret: [u8; 32],
+        /// Set for a client that offers X25519MLKEM768: its ML-KEM key pair.
+        kem: Option<(mlkem768::DecapsulationKey, [u8; mlkem768::ENCAPSULATION_KEY_LEN])>,
         /// Every handshake message so far, as bytes: hashed with SHA-256 from the crypto crate, so that the
         /// `message_hash` of section 4.4.1 is built here by hand and not by `Transcript`.
         transcript: Vec<u8>,
@@ -58,6 +61,8 @@ mod tests {
         events: String,
         alpn: Option<Vec<u8>>,
         done: bool,
+        /// The suite that the server has to choose; for AES-128-GCM the client offers no other.
+        suite: u16,
         /// The `legacy_session_id_echo` of the ServerHello.
         echoed_id: Vec<u8>,
         /// The session id of the last hello that this client sent.
@@ -75,6 +80,7 @@ mod tests {
             Client {
                 layer,
                 secret: [0x55; 32],
+                kem: None,
                 transcript: Vec::new(),
                 second: None,
                 handshake: None,
@@ -94,6 +100,7 @@ mod tests {
                 events: String::new(),
                 alpn: None,
                 done: false,
+                suite: 0x1303,
                 echoed_id: Vec::new(),
                 sent_id: Vec::new(),
                 app_client: None,
@@ -101,14 +108,39 @@ mod tests {
             }
         }
 
+        /// A client that offers AES-128-GCM alone.
+        fn aes() -> Client {
+            Client { suite: 0x1301, ..Client::new() }
+        }
+
+        /// A client that offers X25519MLKEM768 and X25519, and sends a share for the first.
+        fn hybrid() -> Client {
+            Client { kem: Some(mlkem768::key_pair(&[0x66; 64])), ..Client::new() }
+        }
+
+        /// Its share: the ML-KEM key, then the X25519 value (RFC 10024 section 4.1).
+        fn hybrid_share(&self) -> Vec<u8> {
+            let (_, key) = self.kem.as_ref().unwrap();
+            [&key[..], &crypto::x25519::public_key(&self.secret)].concat()
+        }
+
         /// The hello message of the test client: its own share, the given session id and ALPN names.
         fn hello_message(&self, session_id: &[u8], alpn: &[&[u8]]) -> Hello {
             let public = crypto::x25519::public_key(&self.secret);
             let mut h = Hello::tls13();
             h.session_id = session_id.to_vec();
+            if self.suite == 0x1301 {
+                h.suites = vec![0x13, 0x01];
+            }
             h.set(types::ALPN, extension::write_alpn(alpn).unwrap());
             let entry = KeyShareEntry { group: X25519, key_exchange: &public };
             h.set(types::KEY_SHARE, extension::write_key_share_client(&[entry]).unwrap());
+            if self.kem.is_some() {
+                let share = self.hybrid_share();
+                let entry = KeyShareEntry { group: HYBRID, key_exchange: &share };
+                h.set(types::SUPPORTED_GROUPS, extension::write_u16_list(&[HYBRID, X25519, SECP256R1]).unwrap());
+                h.set(types::KEY_SHARE, extension::write_key_share_client(&[entry]).unwrap());
+            }
             h
         }
 
@@ -137,6 +169,17 @@ mod tests {
             let mut first = second.clone();
             let p256 = [0x22u8; 65];
             let entry = KeyShareEntry { group: crate::builder::SECP256R1, key_exchange: &p256 };
+            first.set(types::KEY_SHARE, extension::write_key_share_client(&[entry]).unwrap());
+            self.second = Some(second);
+            self.send_hello(&first)
+        }
+
+        /// A first hello of the hybrid client with a share for X25519 only; the second one has the hybrid's.
+        fn hello_with_the_x25519_share_only(&mut self, session_id: &[u8]) -> Vec<u8> {
+            let second = self.hello_message(session_id, &[b"http/1.1", b"h2"]);
+            let mut first = second.clone();
+            let public = crypto::x25519::public_key(&self.secret);
+            let entry = KeyShareEntry { group: X25519, key_exchange: &public };
             first.set(types::KEY_SHARE, extension::write_key_share_client(&[entry]).unwrap());
             self.second = Some(second);
             self.send_hello(&first)
@@ -180,12 +223,14 @@ mod tests {
             match m.msg_type() {
                 2 => {
                     let hello = server::ServerHello::parse_message(message).unwrap();
-                    assert_eq!(hello.cipher_suite, 0x1303);
+                    assert_eq!(hello.cipher_suite, self.suite);
+                    self.layer.set_suite(Suite::from_code(self.suite).unwrap());
                     self.echoed_id = hello.legacy_session_id_echo.to_vec();
                     if hello.is_hello_retry_request() {
                         // Section 4.2.4: a request for X25519, once. Section 4.4.1: the transcript becomes
                         // `message_hash || 00 00 20 || Hash(ClientHello1)`, then the request, then the new hello.
-                        assert_eq!(hello.key_share, Some(server::ServerKeyShare::Group(X25519)));
+                        let asked = if self.kem.is_some() { HYBRID } else { X25519 };
+                        assert_eq!(hello.key_share, Some(server::ServerKeyShare::Group(asked)));
                         assert!(self.second.is_some(), "a second request");
                         assert_eq!(hello.legacy_session_id_echo, self.sent_id, "the request echoes the session id");
                         let mut restarted = vec![254, 0, 0, 32];
@@ -198,8 +243,21 @@ mod tests {
                         return;
                     }
                     let Some(server::ServerKeyShare::Entry(entry)) = hello.key_share else { panic!("no share") };
-                    let peer: [u8; 32] = entry.key_exchange.try_into().unwrap();
-                    let shared = crypto::x25519::shared_secret(&self.secret, &peer).unwrap();
+                    let shared = match &self.kem {
+                        None => {
+                            assert_eq!(entry.group, X25519);
+                            let peer: [u8; 32] = entry.key_exchange.try_into().unwrap();
+                            crypto::x25519::shared_secret(&self.secret, &peer).unwrap().to_vec()
+                        }
+                        // RFC 10024: the ciphertext then the X25519 value; the two secrets in that order.
+                        Some((key, _)) => {
+                            assert_eq!((entry.group, entry.key_exchange.len()), (HYBRID, 1120));
+                            let (ciphertext, peer) = entry.key_exchange.split_first_chunk().unwrap();
+                            let peer: [u8; 32] = peer.try_into().unwrap();
+                            let x = crypto::x25519::shared_secret(&self.secret, &peer).unwrap();
+                            [mlkem768::decapsulate(key, ciphertext), x].concat()
+                        }
+                    };
                     self.transcript.extend_from_slice(message);
                     let hs = EarlySecret::without_psk().into_handshake(&shared);
                     let hash = self.hash();
@@ -544,6 +602,91 @@ mod tests {
         assert_eq!(feed(&mut conn, &record, 1 << 20).unwrap_err().alert.description, A::InternalError);
     }
 
+    // ----- X25519MLKEM768 -----
+
+    #[test]
+    fn a_client_with_the_hybrid_share_is_served_in_it() {
+        for chunk in [1, 1000, 1 << 20] {
+            let mut conn = connection(config());
+            let mut client = Client::hybrid();
+            let hello = client.hello();
+            assert!(hello.len() > 1216);
+            feed(&mut conn, &hello, chunk).unwrap();
+            run(&mut conn, &mut client, chunk);
+            assert!(client.done);
+            assert_eq!(client.types, [2, 8, 11, 15, 20], "no retry");
+            send_data(&mut conn, &mut client, b"over X25519MLKEM768");
+        }
+    }
+
+    #[test]
+    fn a_client_that_sent_only_the_x25519_share_is_asked_for_the_hybrid_one() {
+        for chunk in [1, 1000, 1 << 20] {
+            let mut conn = connection(config());
+            let mut client = Client::hybrid();
+            let hello = client.hello_with_the_x25519_share_only(&[0xaa; 32]);
+            feed(&mut conn, &hello, chunk).unwrap();
+            let request = conn.output();
+            assert_eq!(record_types(&request), [22, 20], "{chunk}");
+            client.process(&request, chunk);
+            let second = client.take_output();
+            feed(&mut conn, &second, chunk).unwrap();
+            client.process(&conn.output(), chunk);
+            assert_eq!(client.types, [2, 2, 8, 11, 15, 20], "the request, then the flight");
+            run(&mut conn, &mut client, chunk);
+            assert!(client.done);
+            send_data(&mut conn, &mut client, b"after the retry");
+        }
+    }
+
+    #[test]
+    fn a_hybrid_share_with_a_bad_ml_kem_key_or_a_zero_x25519_half_is_illegal_parameter() {
+        let client = Client::hybrid();
+        let good = client.hybrid_share();
+        // Every coefficient of this key is 4095, not below q: the modulus check of FIPS 203, section 7.2.
+        let mut bad_key = good.clone();
+        bad_key[..1152].fill(0xff);
+        let mut zero = good.clone();
+        zero[1184..].fill(0);
+        for (what, share, reason) in [("bad key", bad_key, "FIPS 203"), ("zero", zero, "all zeros")] {
+            let mut h = client.hello_message(&[], &[b"h2"]);
+            let entry = KeyShareEntry { group: HYBRID, key_exchange: &share };
+            h.set(types::KEY_SHARE, extension::write_key_share_client(&[entry]).unwrap());
+            let mut conn = connection(config());
+            let failed = feed(&mut conn, &rec(22, &h.message()), 1 << 20).unwrap_err();
+            assert_eq!(failed.alert.description, A::IllegalParameter, "{what}");
+            assert!(failed.reason.contains(reason), "{what}: {failed:?}");
+            assert_eq!(conn.output(), [21, 3, 3, 0, 2, 2, 47], "{what}");
+        }
+    }
+
+    #[test]
+    fn a_failing_random_leaves_no_hybrid_flight() {
+        // The server's random, the X25519 key and the message that ML-KEM encapsulates.
+        for fail_on in [1, 2, 3] {
+            let mut client = Client::hybrid();
+            let mut random = Scripted::new(40);
+            random.fail_on = Some(fail_on);
+            let mut conn = ServerConnection::new(Arc::new(config()), Box::new(random));
+            let failed = feed(&mut conn, &client.hello(), 1 << 20).unwrap_err();
+            assert_eq!(failed.alert.description, A::InternalError);
+            assert_eq!(conn.output(), [21, 3, 3, 0, 2, 2, 80], "random call {fail_on}");
+        }
+    }
+
+    #[test]
+    fn the_ml_kem_message_is_the_third_draw_of_the_random_source_and_nothing_that_is_sent() {
+        let mut client = Client::hybrid();
+        let share = client.hybrid_share();
+        let mut conn = ServerConnection::new(Arc::new(config()), Box::new(Scripted::new(40)));
+        feed(&mut conn, &client.hello(), 1 << 20).unwrap();
+        // The draws are the server's random, the X25519 key and the message m of FIPS 203, algorithm 20, in this
+        // order. An m that is sent, such as the first draw, would give the ML-KEM secret to anybody who reads along.
+        let message: [u8; 32] = std::array::from_fn(|i| 43 + i as u8);
+        let (ciphertext, _) = crypto::mlkem768::encapsulate(share[..1184].try_into().unwrap(), &message).unwrap();
+        assert!(conn.output().windows(ciphertext.len()).any(|w| w == ciphertext));
+    }
+
     // ----- the HelloRetryRequest -----
 
     /// The types of the records in `bytes`.
@@ -655,6 +798,95 @@ mod tests {
             feed(&mut conn, &rec(22, &second.message()), 1 << 20).unwrap_err().alert.description,
             A::UnexpectedMessage
         );
+    }
+
+    // ----- AES-128-GCM -----
+
+    fn connected_in_aes(c: ServerConfig) -> (ServerConnection, Client) {
+        let mut conn = connection(c);
+        let mut client = Client::aes();
+        let hello = client.hello();
+        feed(&mut conn, &hello, 7).unwrap();
+        run(&mut conn, &mut client, 7);
+        assert!(client.done);
+        (conn, client)
+    }
+
+    #[test]
+    fn a_client_with_aes_128_gcm_alone_is_served_in_it_across_key_updates_both_ways() {
+        let mut c = config();
+        c.limits.rekey_after = 2;
+        let (mut conn, mut client) = connected_in_aes(c);
+        for round in 0..5u8 {
+            send_data(&mut conn, &mut client, &[round; 10]);
+            conn.write(&[round; 20]).unwrap();
+            client.process(&conn.output(), 1 << 20);
+        }
+        assert_eq!((client.data.len(), client.events.as_str()), (100, "DDKDDKD"));
+        let asked = client.key_update(1);
+        feed(&mut conn, &asked, 1 << 20).unwrap();
+        client.process(&conn.output(), 1 << 20);
+        send_data(&mut conn, &mut client, b"new keys");
+    }
+
+    #[test]
+    fn a_retry_request_and_the_server_hello_after_it_name_aes_128_gcm_and_a_second_hello_without_it_is_refused() {
+        let mut conn = connection(config());
+        let mut client = Client::aes();
+        let hello = client.hello_for_retry(&[0xaa; 32]);
+        feed(&mut conn, &hello, 1 << 20).unwrap();
+        // (the client holds both messages to its suite)
+        client.process(&conn.output(), 1 << 20);
+        run(&mut conn, &mut client, 1 << 20);
+        assert!(client.done);
+        assert_eq!(client.types, [2, 2, 8, 11, 15, 20]);
+        let mut conn = connection(config());
+        let mut client = Client::aes();
+        let hello = client.hello_for_retry(&[0xaa; 32]);
+        feed(&mut conn, &hello, 1 << 20).unwrap();
+        conn.output();
+        let mut second = client.second.clone().unwrap();
+        second.suites = vec![0x13, 0x03];
+        let failed = feed(&mut conn, &rec(22, &second.message()), 1 << 20).unwrap_err();
+        assert_eq!(failed.alert.description, A::IllegalParameter);
+    }
+
+    #[test]
+    fn an_aes_gcm_key_of_the_server_is_changed_before_its_last_record() {
+        // Two records are left on each key, and `rekey_after` is far off.
+        let near = |conn: &mut ServerConnection, client: &mut Client, left: u64| {
+            let sequence = crate::record::AES_GCM_RECORDS - left;
+            conn.layer_mut().skip_to(Some(sequence), None);
+            client.layer.skip_to(None, Some(sequence));
+        };
+        let (mut conn, mut client) = connected_in_aes(config());
+        near(&mut conn, &mut client, 2);
+        for piece in [b"a", b"b", b"c", b"d"] {
+            assert_eq!(conn.write(piece), Ok(1));
+            client.process(&conn.output(), 1 << 20);
+        }
+        assert_eq!((client.data.as_slice(), client.events.as_str()), (&b"abcd"[..], "DKDDD"));
+        // A write of several records that would not leave room for the update changes the key first.
+        let (mut conn, mut client) = connected_in_aes(config());
+        near(&mut conn, &mut client, 3);
+        let data = vec![7u8; 3 * (1 << 14)];
+        assert_eq!(conn.write(&data), Ok(data.len()));
+        client.process(&conn.output(), 1 << 20);
+        assert_eq!((client.data.len(), client.events.as_str()), (data.len(), "KDDD"));
+    }
+
+    #[test]
+    fn a_tampered_aes_gcm_record_and_a_wrong_tag_are_bad_record_mac() {
+        // The last byte is of the tag, the sixth of the ciphertext.
+        for at in [None, Some(5)] {
+            let (mut conn, mut client) = connected_in_aes(config());
+            let mut sent = client.protected(ContentType::ApplicationData, b"hello");
+            let at = at.unwrap_or(sent.len() - 1);
+            sent[at] ^= 1;
+            let failed = feed(&mut conn, &sent, 1 << 20).unwrap_err();
+            assert_eq!(failed.alert.description, A::BadRecordMac, "byte {at}");
+            assert_eq!(conn.read(100), b"");
+        }
     }
 
     // ----- KeyUpdate -----
@@ -929,6 +1161,35 @@ mod tests {
         let (mut conn, _) = connected(1 << 20);
         conn.close();
         assert_eq!(conn.status(), Status::Closing);
+    }
+
+    #[test]
+    fn an_abort_says_internal_error_after_the_data_and_never_close_notify() {
+        let (mut conn, mut client) = connected(1 << 20);
+        assert_eq!(conn.write(b"half of it").unwrap(), 10);
+        conn.abort("cut short");
+        conn.abort("again");
+        conn.close();
+        let Status::Failed(failed) = conn.status() else { panic!("{:?}", conn.status()) };
+        assert_eq!((failed.alert.description, failed.reason, failed.from_peer), (A::InternalError, "cut short", false));
+        assert!(conn.write(b"more").is_err());
+        let out = conn.output();
+        client.process(&out, 1 << 20);
+        assert_eq!((client.data.as_slice(), client.alerts.as_slice()), (&b"half of it"[..], &[failed.alert][..]));
+        assert!(conn.output().is_empty());
+        // The peer may have ended its own side: ours still says it.
+        let (mut conn, mut client) = connected(1 << 20);
+        let bye = client.protected(ContentType::Alert, &Alert::close_notify().to_bytes());
+        feed(&mut conn, &bye, 1 << 20).unwrap();
+        conn.abort("cut short");
+        client.process(&conn.output(), 1 << 20);
+        assert_eq!(client.alerts, [failed.alert]);
+        // What has said its `close_notify` has ended.
+        let (mut conn, mut client) = connected(1 << 20);
+        conn.close();
+        conn.abort("too late");
+        client.process(&conn.output(), 1 << 20);
+        assert_eq!((client.alerts.as_slice(), conn.status()), (&[Alert::close_notify()][..], Status::Closing));
     }
 
     #[test]

@@ -5,13 +5,20 @@ use crate::Files;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, ErrorKind};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::sync::Mutex;
 
-/// What each path held when it was first read (`None` if it wasn't there), as two 64-bit hashes and the length.
-static READ: Mutex<BTreeMap<String, Option<(u64, u64, usize)>>> = Mutex::new(BTreeMap::new());
+// Both start as `None`: the reference front end, which builds the first compiler, can't compute an empty map or
+// `Vec` for a static.
 
-/// A path that two reads saw differently.
-static CHANGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// What each path held when it was first read (`None` if it wasn't there), as two 64-bit hashes and the length.
+static READ: Mutex<Option<BTreeMap<String, Option<(u64, u64, usize)>>>> = Mutex::new(None);
+
+/// The paths that two reads saw differently.
+static CHANGED: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+/// Which of the character devices `/dev/null` is.
+const NULL_DEVICE: u64 = 0x103;
 
 /// The operating system's files. A proof knows nothing about what they hold.
 #[derive(Clone, Copy)]
@@ -51,6 +58,8 @@ fn note(path: &str, outcome: &io::Result<Vec<u8>>) {
         Err(_) => return,
     };
     let (mut all, mut changed) = (READ.lock(), CHANGED.lock());
+    let all = all.get_or_insert_with(|| BTreeMap::new());
+    let changed = changed.get_or_insert_with(|| Vec::new());
     match all.get(path) {
         Some(earlier) if *earlier != seen => changed.push(String::from(path)),
         Some(_) => {}
@@ -65,32 +74,71 @@ fn note(path: &str, outcome: &io::Result<Vec<u8>>) {
 #[unconfined]
 pub fn forget(path: &str) {
     let (mut all, mut changed) = (READ.lock(), CHANGED.lock());
-    all.remove(path);
-    changed.retain(|it| it.as_str() != path);
+    if let Some(all) = &mut *all {
+        all.remove(path);
+    }
+    if let Some(changed) = &mut *changed {
+        changed.retain(|it| it.as_str() != path);
+    }
 }
 
-/// A file that a read saw, and that is another now, or that two reads saw differently. Call it just before
-/// a step answers.
+/// What is another now than when it was read, or what two reads saw differently: the start of a message that goes
+/// on with "changed". Call it just before a step answers.
+///
+/// A pipe or a terminal gives its bytes once, so it isn't read again. One that the process was given as a
+/// descriptor can't have become another, so there is nothing to compare. At any other path it may have taken a
+/// file's place, so there is no answer.
 #[partial]
 #[unconfined]
 pub fn edited() -> Option<String> {
     let (all, changed) = (READ.lock(), CHANGED.lock());
-    if let Some(path) = changed.first() {
-        return Some(path.clone());
-    }
-    for (path, seen) in all.iter() {
-        let now = fs::read(path.as_str()).map_err(simplify);
-        let same = match (&now, seen) {
-            (Ok(bytes), Some(sum)) => sums(bytes) == *sum,
-            (Err(error), None) => error.kind() == ErrorKind::NotFound,
-            // A file that can't be read now, as a folder or by its mode, was another one then.
-            _ => false,
-        };
-        if !same {
+    if let Some(changed) = &*changed {
+        if let Some(path) = changed.first() {
             return Some(path.clone());
         }
     }
+    let Some(all) = &*all else {
+        return None;
+    };
+    for (path, seen) in all.iter() {
+        if is_stream(path.as_str()) {
+            if seen.is_none() || !is_descriptor(path.as_str()) {
+                return Some(format!("{path}, which is a pipe or a device now, may have"));
+            }
+        } else {
+            let now = fs::read(path.as_str()).map_err(simplify);
+            let same = match (&now, seen) {
+                (Ok(bytes), Some(sum)) => sums(bytes) == *sum,
+                (Err(error), None) => error.kind() == ErrorKind::NotFound,
+                // A file that can't be read now, as a folder or by its mode, was another one then.
+                _ => false,
+            };
+            if !same {
+                return Some(path.clone());
+            }
+        }
+    }
     None
+}
+
+/// Whether the path leads to a pipe, a socket or a device, where a second read finds other bytes or waits for
+/// some. `/dev/null` is empty each time, so it is read again like a file.
+#[partial]
+#[unconfined]
+fn is_stream(path: &str) -> bool {
+    let Ok(it) = fs::metadata(path) else {
+        return false;
+    };
+    let is_null = it.file_type().is_char_device() && it.rdev() == NULL_DEVICE;
+    !it.is_file() && !it.is_dir() && !is_null
+}
+
+/// Whether the path is that of a descriptor of this process, as `/dev/stdin` is, and what a shell gives for `<(..)`.
+fn is_descriptor(path: &str) -> bool {
+    let name = path
+        .strip_prefix("/dev/fd/")
+        .or(path.strip_prefix("/proc/self/fd/"));
+    path == "/dev/stdin" || matches!(name, Some(it) if !it.contains('/'))
 }
 
 /// A directory where a file is wanted, or the reverse, counts as not found.

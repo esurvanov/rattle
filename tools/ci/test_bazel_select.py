@@ -418,6 +418,39 @@ class Shards(unittest.TestCase):
         self.assertEqual(B.weight("//library/std:t", "tests", t), 10.0)
         self.assertEqual(B.weight("//librarian:t", "tests", t), B.DEFAULT_SECONDS["tests"])
 
+    def test_the_time_of_a_target_itself_wins_over_its_package(self):
+        t = {"defaults": {"tests": 5.0}, "packages": {"tests/prover": 50.0}, "targets": {"tests/prover:slow_test": 700.0}}
+        self.assertEqual(B.weight("//tests/prover:slow_test", "tests", t), 700.0)
+        self.assertEqual(B.weight("@rattle//tests/prover:slow_test", "tests", t), 700.0)
+        self.assertEqual(B.weight("//tests/prover:slow_test_too", "tests", t), 50.0)
+        self.assertEqual(B.weight("//tests/other:slow_test", "tests", t), 5.0)
+
+    def test_the_slowest_tests_never_meet_in_one_shard(self):
+        # Pull request 424: four of the slowest tests had the weight of any other and met in one shard, which took over two hours.
+        t = B.load_timings()
+        slowest = sorted(t["targets"], key=lambda k: -t["targets"][k])[:8]
+        items = [("rattle", "//" + l) for l in t["targets"]] + self.labels(4500)
+        out, left = B.shard(items, "tests", t, budget=2700, cap=16)
+        self.assertEqual(left, [])
+        for s in out:
+            self.assertLessEqual(len([l for l in slowest if "//" + l in s["labels"]]), 1)
+        for s in out:
+            if len(s["labels"]) > 1:
+                self.assertLessEqual(s["seconds"], 2700 * 4 / 3, s["labels"][:3])
+        # (one target alone may be longer than a shard: then the shard is that target)
+        self.assertLessEqual(max(s["seconds"] for s in out), max(2700 * 4 / 3, max(t["targets"].values())))
+
+    def test_a_shard_has_room_for_twice_its_planned_time_within_what_github_allows(self):
+        # Pull request 424: a test that took four times its weight ended a shard planned at 85 minutes one second after its last test.
+        for weight in (10, 1800, 2700, 3600, 5000, 9000, 90000):
+            sel = {"tests": [("rattle", "//a:t")] + [("rattle", f"//b:t{i}") for i in range(30)], "proofs": [], "heavy": [],
+                   "notes": [], "errors": [], "reason": "", "full": {}}
+            out = B.split(sel, {"targets": {"a:t": weight}, "defaults": {"tests": 20.0, "proofs": 100.0}}, budget=2700, cap=16)
+            for s in out["tests"]:
+                self.assertGreaterEqual(s["limit"], B.SHARD_LIMIT_MINUTES)
+                self.assertLessEqual(s["limit"], B.MAX_LIMIT_MINUTES)
+                self.assertGreaterEqual(s["limit"], min(B.MAX_LIMIT_MINUTES, 2 * s["seconds"] / 60), (weight, s["seconds"]))
+
     def test_a_workspace_never_shares_a_shard_with_another(self):
         items = self.labels(3) + self.labels(3, "stack/http")
         out, _ = B.shard(items, "proofs", {}, budget=10**6)
@@ -466,6 +499,55 @@ class Timings(unittest.TestCase):
         for prefix, sec in t["packages"].items():
             self.assertFalse(prefix.startswith("/") or prefix.startswith("//"), prefix)
             self.assertGreater(sec, 0, prefix)
+        for label, sec in t["targets"].items():
+            self.assertRegex(label, r"^[a-z][^:]*:[^:/]+(/[^:/]+)*$")
+            self.assertGreater(sec, t["defaults"]["tests"], label)
+
+
+class TimedTargetsExist(unittest.TestCase):
+    """Every label under 'targets' of bazel_timings.json still names a target, read from the BUILD files without Bazel."""
+
+    LOOP = ('load("//bazel:logic.bzl", "logic_test")\n[\n    logic_test(\n        name = name + "_test",\n        program = name + ".sh",\n    )\n'
+            '    for name, size in [\n        ("advice", "large"),\n        ("claims", "medium"),\n    ]\n]\n'
+            'printing_test(\n    name = "optimized_floor",\n)\nverdict_test(\n    name = "verdict_test",\n)\n')
+
+    def tree(self, files):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for rel, text in files.items():
+            path = Path(folder.name, "rattle", rel)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(text.encode("utf-8"))
+        return folder.name
+
+    def test_names_come_from_a_name_a_macro_suffix_and_the_rows_of_a_loop(self):
+        names = B.target_names(self.LOOP)
+        for n in ("advice_test", "claims_test", "optimized_floor_test", "optimized_floor", "verdict_test"):
+            self.assertIn(n, names)
+        self.assertNotIn("other_test", names)
+
+    def test_a_label_that_names_a_target_passes_and_one_that_names_none_is_listed_with_its_reason(self):
+        root = self.tree({"tests/prover/BUILD.bazel": self.LOOP, "tests/old/BUILD": 'x(name = "kept_test")\n'})
+        timings = {"targets": {"tests/prover:advice_test": 200, "tests/prover:optimized_floor_test": 200,
+                               "tests/prover:renamed_test": 200, "tests/old:kept_test": 200, "tests/gone:a_test": 200}}
+        gone = dict(B.timed_targets_that_are_gone(root, timings))
+        self.assertEqual(sorted(gone), ["tests/gone:a_test", "tests/prover:renamed_test"])
+        self.assertIn("no BUILD file", gone["tests/gone:a_test"])
+        self.assertIn("renamed_test", gone["tests/prover:renamed_test"])
+
+    def test_the_command_exits_with_1_and_names_the_label(self):
+        root = self.tree({"tests/p/BUILD.bazel": 'x(name = "a_test")\n'})
+        with mock.patch.object(B, "load_timings", return_value={"targets": {"tests/p:b_test": 200}}), \
+                mock.patch("sys.stdout", new_callable=__import__("io").StringIO) as out:
+            self.assertEqual(B.main(["check-timings", "--root", root]), 1)
+        self.assertIn("tests/p:b_test", out.getvalue())
+
+    @unittest.skipUnless((B.ROOT / "rattle/BUILD.bazel").is_file(), "the folder rattle/ is not here")
+    def test_every_timed_target_of_the_repository_is_still_a_target(self):
+        self.assertEqual(B.timed_targets_that_are_gone(B.ROOT), [])
+
+    def test_the_file_says_that_its_times_are_weights_and_not_wall_time(self):
+        self.assertIn("weights for balancing the shards, not wall time", B.load_timings()["about"])
 
 
 class Run(unittest.TestCase):
@@ -505,6 +587,30 @@ class Run(unittest.TestCase):
         sh = {"proofs": [{"ws": "stack/http", "labels": ["//a:b"], "seconds": 5}], "tests": []}
         with tempfile.TemporaryDirectory() as t:
             self.assertEqual(B.run_shard(sh, "proofs", 1, t, runner=lambda cmd, cwd: 4), 4)
+
+    def run_with(self, kind, statuses):
+        """The verbs that one shard of `rattle` calls, and its status, when Bazel answers `statuses` in turn."""
+        calls, left = [], list(statuses)
+        sh = {"proofs": [], "tests": [], kind: [{"ws": "rattle", "labels": ["//compiler:verdicts"], "seconds": 5}]}
+        with tempfile.TemporaryDirectory() as t:
+            rc = B.run_shard(sh, kind, 1, t, runner=lambda cmd, cwd: calls.append(cmd) or (left.pop(0) if left else 0), free=lambda p: 100.0)
+        return [c[1] for c in calls], rc, calls
+
+    def test_proof_targets_without_a_test_are_decided_by_a_build(self):
+        verbs, rc, calls = self.run_with("proofs", [4, 0])
+        self.assertEqual((verbs, rc), (["test", "build"], 0))
+        pattern = [a for a in calls[0] if a.startswith("--target_pattern_file=")]
+        self.assertEqual([a for a in calls[1] if a.startswith("--target_pattern_file=")], pattern)
+
+    def test_that_build_can_fail_the_shard(self):
+        self.assertEqual(self.run_with("proofs", [4, 1])[:2], (["test", "build"], 1))
+
+    def test_a_failed_proof_is_not_asked_again(self):
+        for status in (1, 3):
+            self.assertEqual(self.run_with("proofs", [status])[:2], (["test"], status))
+
+    def test_a_test_shard_without_a_test_stays_red(self):
+        self.assertEqual(self.run_with("tests", [4])[:2], (["test"], 4))
 
     def test_a_workspace_without_a_lock_file_updates_it_instead_of_stopping(self):
         with tempfile.TemporaryDirectory() as t:

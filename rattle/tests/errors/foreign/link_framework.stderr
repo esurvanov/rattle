@@ -1,0 +1,7 @@
+error: not supported yet: a `#[link(..)]` with `modifiers` or `import_name_type`, or with a kind other than `dylib` and `raw-dylib`
+ --> link_framework.rt:5:3
+  |
+5 | #[link(name = "a", kind = "framework")]
+  |   ^^^^
+
+found 1 error

@@ -1,0 +1,7 @@
+error: not supported yet: a `#[link(..)]` with `modifiers` or `import_name_type`, or with a kind other than `dylib` and `raw-dylib`
+ --> link_import_name_type.rt:5:3
+  |
+5 | #[link(name = "a", kind = "raw-dylib", import_name_type = "undecorated")]
+  |   ^^^^
+
+found 1 error

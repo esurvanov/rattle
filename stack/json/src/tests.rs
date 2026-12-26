@@ -67,6 +67,31 @@ fn escapes_and_whitespace_are_read() {
 }
 
 #[test]
+fn whole_numbers_read_and_print_as_the_general_way_does() {
+    for (n, text) in [
+        (0.0, "0"),
+        (-0.0, "-0"),
+        (0.5, "0.5"),
+        (9007199254740991.0, "9007199254740991"),
+        (-9007199254740991.0, "-9007199254740991"),
+        (9007199254740992.0, "9007199254740992"),
+        (1e21, "1000000000000000000000"),
+    ] {
+        assert_eq!(encode(&Value::Number(n)), text);
+    }
+    for digits in [1, 14, 15, 16, 17, 19, 20, 22, 23, 25] {
+        for digit in ["1", "9", "9007199254740993"] {
+            for sign in ["", "-"] {
+                let text = format!("{sign}{}", &digit.repeat(digits)[..digits]);
+                let read = decode(&text).unwrap().as_f64().unwrap();
+                assert_eq!(read.to_bits(), text.parse::<f64>().unwrap().to_bits(), "{text}");
+            }
+        }
+    }
+    assert_eq!(decode("-0").unwrap().as_f64().unwrap().to_bits(), (-0.0f64).to_bits());
+}
+
+#[test]
 fn string_runs_stop_at_escapes_controls_and_end_of_input() {
     let run = "aé中🙂".repeat(4096);
     let text = format!(r#""{run}\n{run}\"終""#);
@@ -150,4 +175,16 @@ fn an_object_of_many_keys_is_read_in_time_that_grows_with_its_size() {
     let value = decode(&text).unwrap();
     assert!(start.elapsed() < std::time::Duration::from_secs(3), "took {:?}", start.elapsed());
     assert!(matches!(&value, Value::Object(entries) if entries.len() == 30_000));
+}
+
+/// The keys come from whoever wrote the input. A `HashMap` or `HashSet` made with its default hasher starts from a
+/// fixed value in a build with Rattle (rattle/library/std/README.md), so keys that collide can be chosen in advance.
+#[test]
+fn keys_from_the_input_are_kept_in_no_map_with_a_fixed_hash() {
+    for (file, source) in [("decode.rs", include_str!("decode.rs")), ("patch.rs", include_str!("patch.rs"))] {
+        for (n, line) in source.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            assert!(!code.contains("HashMap") && !code.contains("HashSet"), "{file}:{}: {line}", n + 1);
+        }
+    }
 }

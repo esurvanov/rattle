@@ -90,6 +90,9 @@ refuses 'only a dev build' object app -O3 --fuel 1 app.bodies
 refuses '`--whole-program` needs' object app --whole-program app.bodies
 refuses '`--no-fallback` needs' object app --no-fallback app.bodies
 refuses 'nor `--watch`' build app --unproved -O3 --incremental app=app.rt
+refuses '`--opt-passes` needs' build app --unproved -O3 --opt-passes 1 app=app.rt
+refuses 'only `build -O3` for Linux' build app --unproved --opt-functions 1 app=app.rt
+refuses 'only `build -O3` for Linux' build app --unproved -O3 --target x86_64-windows --opt-functions 1 app=app.rt
 refuses 'takes what `bodies` writes' object other app.rt
 
 # One process gives the executable that the steps do, on any number of threads.
@@ -123,6 +126,10 @@ cp lib.interface lib.rti
 cp lib.codegen-interface lib.rtc
 cp lib.bodies lib.rtb
 step build app --unproved -O3 core=core.rti lib=lib.rti "${crates[@]:2}"
+cmp from_source app.build
+
+# A limit above every function's hash holds nothing back.
+step build app --unproved -O3 --opt-functions 1048576 "${crates[@]}"
 cmp from_source app.build
 refuses 'would overwrite an input' build app --unproved -O3 --output core.rtb core=core.rti
 

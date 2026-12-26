@@ -39,6 +39,8 @@ exits 0 deeper.rt "${levels[@]}"
 
 limits=()
 exits 42 "$here/many_generics.rt" "${levels[@]}"
+# Here the MIR optimizer may treat no function.
+exits 42 "$here/many_generics.rt" '-O3 --opt-functions 0'
 
 # Proving its bound takes a chain of 60 impls, each for a larger type.
 {
