@@ -431,7 +431,9 @@ class WatchTests(Case):
         self.assertEqual(ran.count("extra"), 2)  # once for the new dependency, once for the edit that was saved in it
 
     def test_ctrl_c_in_the_middle_of_a_check_ends_cleanly_and_leaves_no_thread(self):
-        before = threading.active_count()
+        # A scan from a previous test can finish during the interrupt. A leaked
+        # worker must still be detected even if the total thread count is unchanged.
+        before = set(threading.enumerate())
         self.fake.fail_on = None
         original = self.fake.__call__
 
@@ -443,7 +445,7 @@ class WatchTests(Case):
             code = w.run()
         self.assertEqual(code, 0)
         self.assertIn("stopped", out.getvalue())
-        self.assertEqual(threading.active_count(), before)
+        self.assertEqual(set(threading.enumerate()) - before, set())
 
     def test_without_a_terminal_there_are_no_colors_and_no_clearing(self):
         _, shown, _ = self.watch([lambda: self.edit("BAD\n")])
