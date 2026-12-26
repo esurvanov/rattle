@@ -391,6 +391,13 @@ CONTROLS = [
     # bazel test is used for a workspace that holds no test.
     (CI + "bazel_select.py", "    if own is not None:\n        return float(own)\n", "",
      "test_bazel_select", ("test_the_time_of_a_target_itself_wins_over_its_package", "test_the_slowest_tests_never_meet_in_one_shard")),
+    (CI + "bazel_select.py", '            rc = runner([bazel, "build", *BUILD_FLAGS, *common], cwd=cwd)\n', "            rc = 0\n",
+     "test_bazel_select", ("test_proof_targets_without_a_test_are_decided_by_a_build", "test_that_build_can_fail_the_shard")),
+    (CI + "bazel_select.py", 'if rc == NO_TESTS and kind == "proofs" and', "if rc == NO_TESTS and",
+     "test_bazel_select", "test_a_test_shard_without_a_test_stays_red"),
+    (CI + "bazel_select.py", "if rc == NO_TESTS and kind", "if rc and kind",
+     "test_bazel_select", ("test_a_failed_proof_is_not_asked_again",
+                           "test_no_clean_while_the_disk_is_roomy_and_a_failure_does_not_stop_the_next_package")),
     (CI + "bazel_select.py", '["test", *TEST_FLAGS] if s["ws"] == "rattle" else', '["test", *TEST_FLAGS] if True else',
      "test_bazel_select", "test_a_workspace_without_tests_is_built_not_tested"),
     # A timed label that names no target (a renamed slow test) is a weight that balances nothing and hides the rename.
@@ -738,6 +745,8 @@ CONTROLS = [
     # Bazel's failure is not the shard's failure.
     (CI + "bazel_select.py", "        status = status or rc\n", "        status = 0\n",
      "test_bazel_select", ("test_a_status_that_is_not_zero_is_the_shards_status_in_every_workspace", "test_bazels_failure_is_the_shards_failure",
+                           "test_a_failed_proof_is_not_asked_again", "test_a_test_shard_without_a_test_stays_red",
+                           "test_that_build_can_fail_the_shard",
                            "test_no_clean_while_the_disk_is_roomy_and_a_failure_does_not_stop_the_next_package")),
     # A package that does not load is an empty answer.
     (CI + "bazel_select.py", "        except RuntimeError as e:\n            errors.append(str(e))", "        except RuntimeError:\n            pass",
@@ -1660,9 +1669,40 @@ CONTROLS = [
     # --- devloop.sh: a lane run one at a time fails when a step in its middle fails
     ("antt/devloop.sh", '    wait "$pid" || status=$?\n    LANE_STATUS[$1]=$status\n', '    wait "$pid" || true\n    LANE_STATUS[$1]=0\n',
      "test_serial_lane", ("test_a_step_that_fails_in_the_middle_of_a_lane_fails_the_lane", "test_the_status_of_the_failing_step_is_kept")),
+    # --- source_check.py and stage0.sh --check: what a build from source can't translate
+    (CI + "source_check.py", "if status == 0 and not found:", "if not found:",
+     "test_source_check", "test_a_script_that_failed_in_another_way_is_red"),
+    (CI + "source_check.py", "if status == 0 and not found:", "if status == 0:",
+     "test_source_check", "test_a_refusal_is_red_even_if_the_script_ended_well"),
+    (CI + "source_check.py", "    if any(EVERYWHERE.match(path) for path in changed):", "    if False:",
+     "test_source_check", ("test_a_change_of_the_front_end_selects_every_crate",
+                           "test_a_change_of_what_the_front_end_mounts_selects_every_crate",
+                           "test_a_link_stands_for_its_target")),
+    # the reference's mounts and links, a deleted module, the generated listings and the check's own files
+    (CI + "source_check.py", 'r"logic/(semantics|guarantees/typecheck|triples)/|"', 'r""',
+     "test_source_check", ("test_a_change_of_what_the_front_end_mounts_selects_every_crate",
+                           "test_every_mount_and_link_of_the_front_end_is_covered")),
+    (CI + "source_check.py", 'path.startswith(folder + "/src/") and path.endswith(".rt")',
+     'path.startswith(folder + "/src/") and path.endswith("lib.rt")',
+     "test_source_check", ("test_a_deleted_module_selects_its_crate", "test_a_link_stands_for_its_target")),
+    (CI + "source_check.py", "listings/line\\.rt$|", "",
+     "test_source_check", "test_the_listing_header_selects_the_generated_crate"),
+    (CI + "source_check.py", "if itself and label in GENERATED or ", "if ",
+     "test_source_check", "test_a_change_of_the_check_or_of_the_generator_selects_the_generated_crates"),
+    (CI + "source_check.py", "    changed = with_links(changed, root)\n", "    changed = set(changed)\n",
+     "test_source_check", "test_a_link_stands_for_its_target"),
+    (CI + "source_check.py", "target = Path(os.path.realpath(link))",
+     "target = Path(os.path.normpath(link.parent / os.readlink(link)))",
+     "test_source_check", "test_a_link_stands_for_its_target"),
+    (".github/workflows/source-build.yml", "      - antt/lib/**\n", "",
+     "test_source_check", "test_the_workflow_starts_for_what_selects_a_crate"),
+    ("rattle/reference/stage0/stage0.sh", """  grep -q " $name\\$" batches || {""", """  true || {""",
+     "test_source_check", "test_a_crate_with_nothing_to_translate_stops_the_check"),
+    ("rattle/reference/stage0/stage0.sh", '{ echo "$refused" >&2; exit 1; }', '{ echo "$refused" >&2; }',
+     "test_source_check", "test_the_check_fails_on_an_unlisted_refusal"),
 ]
 
-COPY = [CI.rstrip("/"), "tools/fuzz", "rattle/bootstrap.sh", "rattle/bootstrap/steps.sh", "tools/proofs", ".github/workflows", ".github/actions", ".github/scripts", "tools/check.py", "stack/test.sh", "stack/controls.py", "antt/devloop.sh", "stack/cargo-rattle", "tools/packages", ".github/rulesets", "rattle/tests/packages", "rattle/bazel/crates.bzl", "rattle/bazel/step_cache.sh", "rattle/bazel/step_cache_test.sh", "rattle/bazel/test_step_cache.py", "rattle/tests/windows/build", "rattle/compiler/syntax/tests/roundtrip/BUILD.bazel"] + ["rattle/library/%s/BUILD.bazel" % crate for crate in ("core", "os", "access", "global", "alloc", "heap", "std")]
+COPY = [CI.rstrip("/"), "rattle/reference/stage0/stage0.sh", "rattle/reference/antt-project.json", "rattle/reference/stage0/antt-project.json", "tools/fuzz", "rattle/bootstrap.sh", "rattle/bootstrap/steps.sh", "tools/proofs", ".github/workflows", ".github/actions", ".github/scripts", "tools/check.py", "stack/test.sh", "stack/controls.py", "antt/devloop.sh", "stack/cargo-rattle", "tools/packages", ".github/rulesets", "rattle/tests/packages", "rattle/bazel/crates.bzl", "rattle/bazel/step_cache.sh", "rattle/bazel/step_cache_test.sh", "rattle/bazel/test_step_cache.py", "rattle/tests/windows/build", "rattle/compiler/syntax/tests/roundtrip/BUILD.bazel"] + ["rattle/library/%s/BUILD.bazel" % crate for crate in ("core", "os", "access", "global", "alloc", "heap", "std")]
 
 
 

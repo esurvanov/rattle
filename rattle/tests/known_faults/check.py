@@ -13,8 +13,10 @@ how it ends when `rustc` builds its twin, and today's answer of ours:
     refused   ours refuses it, and `rustc` doesn't: an error in place of the fault, or for 008 the fault itself
     as rustc  both do the same
 
-This fails if an answer is another one than in the file. If a fault is back, that is a bug. If one is gone, write the
-new answer into the file (`--update` does), and take the fault's line out of `docs/THREAT_MODEL_DETAILS.md`.
+`ours` is how it ends with our compiler, or the first error of a refusal. This fails if either is another one than in
+the file. It also fails if a compiler gives no answer: if it runs out of time or breaks down, or if it can't even build
+an empty program. If a fault is back, that is a bug. If one is gone, write the new answer into the file (`--update`
+does), and take the fault's line out of `docs/THREAT_MODEL_DETAILS.md`.
 
 It builds with `--unproved`, so it says nothing of what is proved. Some of the programs have undefined behavior on
 purpose, so run it in a sandbox. `--rustc` builds the twins too, and checks what the file says of them.
@@ -45,6 +47,15 @@ def run(command, limit, folder):
     return done.returncode, done.stdout, next((line for line in lines if line.startswith("error")), "")
 
 
+def verdict(status, error):
+    """"built", "refused", or "broken" with the reason. Both compilers refuse a program with status 1 and an error."""
+    if status == 0:
+        return "built"
+    if status == 1 and error and "compiler bug" not in error:
+        return "refused"
+    return "broken: status %s, %s" % (status, error or "no error")
+
+
 def ending(program, folder):
     """How a program ends. A panic is the signal SIGILL here, and the status 101 in Rust."""
     status, output, _ = run([program], RUN_LIMIT, folder)
@@ -60,35 +71,37 @@ def file_of(number, *names):
     return next((path for name in names for path in [os.path.join(HERE, number, name)] if os.path.isfile(path)), None)
 
 
-def with_rattle(rattle, std, item, folder):
+def with_rattle(rattle, std, source, dep, edition, folder):
+    """How the program ends, or what `verdict` says, and the first error."""
     below = ",".join(LIBRARIES)
     crates = [",".join(["%s=%s" % (name, os.path.join(std, name + ".rti"))] + LIBRARIES[:at])
               for at, name in enumerate(LIBRARIES)]
-    source, dep = file_of(item["program"], "main.rt", "main.rs"), file_of(item["program"], "dep.rs")
     if dep:
         crates.append("dep=%s,%s" % (dep, below))
     crates.append("fault=%s,%s%s" % (source, "dep," if dep else "", below))
-    edition = ["--edition", "fault/" + item["edition"]] if "edition" in item else []
+    options = ["--edition", "fault/" + edition] if edition else []
     program = os.path.join(folder, "ours")
     status, _, error = run([rattle, "build", "--unproved", "--crate-name", "fault", "--output", program,
-                            "--library-crates", below] + edition + crates, BUILD_LIMIT, folder)
-    # A compiler that breaks down has not refused the program.
-    if status != 0 and not error:
-        return "broken: status %s" % status, ""
-    return ("refused", error) if status != 0 else (ending(program, folder), "")
+                            "--library-crates", below] + options + crates, BUILD_LIMIT, folder)
+    said = verdict(status, error)
+    return (ending(program, folder), "") if said == "built" else (said, error)
 
 
-def with_rustc(item, folder):
-    edition, dep, extern = item.get("edition", "2024"), file_of(item["program"], "dep.rs"), []
+def with_rustc(source, dep, edition, folder):
+    options = ["rustc", "-O", "--edition"]
+    extern = []
     if dep:
         library = os.path.join(folder, "libdep.rlib")
-        subprocess.run(["rustc", "-O", "--edition", "2024", "--crate-type", "lib", "--crate-name", "dep", "-o", library,
-                        dep], check=True, capture_output=True)
+        status, _, error = run(options + ["2024", "--crate-type", "lib", "--crate-name", "dep", "-o", library, dep],
+                               BUILD_LIMIT, folder)
+        if status != 0:
+            return "broken: dep.rs: status %s, %s" % (status, error or "no error")
         extern = ["--extern", "dep=" + library]
     program = os.path.join(folder, "twin")
-    status, _, _ = run(["rustc", *extern, "-O", "-C", "overflow-checks=on", "--edition", edition, "--crate-name", "twin",
-                        "-o", program, file_of(item["program"], "twin.rs")], BUILD_LIMIT, folder)
-    return ending(program, folder) if status == 0 else "refused"
+    status, _, error = run(options + [edition or "2024", *extern, "-C", "overflow-checks=on", "--crate-name", "twin",
+                                      "-o", program, source], BUILD_LIMIT, folder)
+    said = verdict(status, error)
+    return ending(program, folder) if said == "built" else said
 
 
 def answer(ours, rustc):
@@ -98,10 +111,25 @@ def answer(ours, rustc):
 
 
 def ask(rattle, std, item, also_rustc):
+    number, edition = item["program"], item.get("edition")
+    dep = file_of(number, "dep.rs")
     with tempfile.TemporaryDirectory() as folder:
-        ours, error = with_rattle(rattle, std, item, folder)
-        rustc = with_rustc(item, folder) if also_rustc else item["rustc"]
-    return dict(item, rustc=rustc, today=answer(ours, rustc)), ours, error
+        ours, error = with_rattle(rattle, std, file_of(number, "main.rt", "main.rs"), dep, edition, folder)
+        rustc = with_rustc(file_of(number, "twin.rs"), dep, edition, folder) if also_rustc else item["rustc"]
+    return dict(item, rustc=rustc, today=answer(ours, rustc), ours=error or ours), ours, error
+
+
+def no_answers(rattle, std, also_rustc):
+    """Why no answer would count: a compiler that can't build an empty program refuses all the others too."""
+    with tempfile.TemporaryDirectory() as folder:
+        source = os.path.join(folder, "empty.rs")
+        with open(source, "w", encoding="utf-8") as opened:
+            opened.write("fn main() {}\n")
+        ours, error = with_rattle(rattle, std, source, None, None, folder)
+        if ours != "status 0":
+            return "Our compiler doesn't build an empty program: %s %s" % (ours, error)
+        rustc = with_rustc(source, None, None, folder) if also_rustc else "status 0"
+        return "" if rustc == "status 0" else "rustc doesn't build an empty program: " + rustc
 
 
 def main():
@@ -120,12 +148,15 @@ def main():
     chosen = [item for item in items if not options.only or item["program"] in options.only]
     if not chosen:
         sys.exit("no such program")
+    why = no_answers(rattle, std, options.rustc)
+    if why:
+        sys.exit(why)
     with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
         asked = list(pool.map(lambda item: ask(rattle, std, item, options.rustc), chosen))
-    broken = [(new, ours) for new, ours, _ in asked if ours.startswith("broken")]
-    if broken or (len(asked) > 1 and all(ours == "refused" for _, ours, _ in asked)):
-        sys.exit("The compiler gave no answer that counts, for %s: %s" % (
-            asked[0][0]["program"] if not broken else broken[0][0]["program"], broken[0][1] if broken else asked[0][2]))
+    broken = ["%s, %s: %s" % (new["program"], who, said) for new, ours, _ in asked
+              for who, said in (("our compiler", ours), ("rustc", new["rustc"])) if said.startswith("broken")]
+    if broken:
+        sys.exit("No answer that counts.\n" + "\n".join(broken))
     wrong = 0
     for old, (new, ours, error) in zip(chosen, asked):
         if new["rustc"] != old["rustc"]:
@@ -135,6 +166,10 @@ def main():
             wrong += 1
             print("%s: %s, and the file says %s. It ends with %s here, and with %s in Rust.%s\n    %s" % (
                 old["program"], new["today"], old["today"], ours, old["rustc"], " " + error if error else "", old["documented"]))
+        elif new["ours"] != old["ours"]:
+            wrong += 1
+            print("%s: still \"%s\", but it ends otherwise.\n    now:      %s\n    the file: %s" % (
+                old["program"], new["today"], new["ours"], old["ours"]))
     counts = ["%d %s" % (sum(new["today"] == word for new, _, _ in asked), word) for word in ("differs", "refused", "as rustc")]
     print("%d programs: %s. %s" % (len(asked), ", ".join(counts), "%d changed." % wrong if wrong else "All as in answers.json."))
     if options.update:

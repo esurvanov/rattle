@@ -120,6 +120,8 @@ def script_steps():
         PY + ["-m", "unittest", "discover", "-s", "antt/bench/proofs", "-p", "test_*.py"])
     add("tests-windows-std", "scripts", "unit tests of the comparison with Rust on Windows",
         PY + ["-m", "unittest", "discover", "-s", "rattle/tests/windows/std", "-p", "test_*.py"])
+    add("tests-known-faults", "scripts", "unit tests of the check of the known faults",
+        PY + ["-m", "unittest", "discover", "-s", "rattle/tests/known_faults", "-p", "test_*.py"])
     add("tests-winget", "scripts", "unit tests of the winget manifest writer",
         PY + ["-m", "unittest", "discover", "-s", "rattle/bootstrap/release", "-p", "test_winget.py"])
     add("tests-release-files", "scripts", "unit tests of the check of a published release",

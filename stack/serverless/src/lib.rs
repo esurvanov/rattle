@@ -1,6 +1,7 @@
 //! `serverless`: runs a stack app as a serverless function.
 //!
-//! Owns: the AWS Lambda runtime loop (`run`, `serve`) and the conversion
+//! Owns: the AWS Lambda runtime loop (`run`, `serve`, `run_json`,
+//! `serve_json`) and the conversion
 //! between an HTTP event (a Lambda function URL or an API Gateway HTTP API,
 //! payload version 2.0) and the app's own `Router<Handler>`. The same router
 //! that `server::serve` puts on a socket answers here unchanged: `invoke`
@@ -8,6 +9,10 @@
 //! in memory, and reads the answer back with `client::receive`. So routing,
 //! 404 and 405, the body limit, `HEAD` and a handler that panics (500) behave
 //! exactly as they do behind a socket.
+//!
+//! A function that only computes something needs no router: `run_json` reads
+//! the event itself as the function's input and answers with its output, both
+//! as JSON. The two kinds share one loop.
 //!
 //! The properties it keeps, tested in `tests.rs`: a method, path, query,
 //! header or cookie that could end its line or smuggle a second field is
@@ -28,9 +33,11 @@
 mod base64;
 mod event;
 mod runtime;
+mod typed;
 
 pub use event::{invoke, BadEvent};
-pub use runtime::{run, serve, Error};
+pub use runtime::{run, run_json, serve, serve_json, Error};
+pub use typed::HandlerError;
 
 #[cfg(test)]
 mod tests;

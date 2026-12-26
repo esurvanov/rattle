@@ -731,9 +731,9 @@ files:
   - {"path": "rattle/tests/programs/assuming/variants.sh", "change": "edited", "why": "Test that refusal, and the verdict's own for a constant of one letter"}
   - {"path": "skills/rattle/SKILL.md", "change": "edited", "why": "`Some LIMIT` in a clause's pattern is refused"}
   - {"path": "skills/rattle/references/errors.md", "change": "edited", "why": "The error for a constant or a literal in a clause's pattern"}
-  - {"path": "rattle/compiler/backend/link/src/elf.rt", "change": "edited", "why": "Declare the module `lines`, which adds DWARF line tables after the unloaded section headers (#234)"}
+  - {"path": "rattle/compiler/backend/link/src/elf.rt", "change": "edited", "why": "Declare the module `lines`, which adds DWARF line tables after the unloaded section headers (#234); the module `build_id` is open to the crate, for the relinker (#496)"}
   - {"path": "rattle/compiler/backend/link/src/elf/sections.rt", "change": "edited", "why": "Reserve three empty section headers for a debug build's line tables, so the loaded bytes don't change with `-g` (#234)"}
-  - {"path": "rattle/compiler/backend/link/tests/src/file.rt", "change": "edited", "why": "The three empty section headers, and tests of the line tables that follow the header table (#234)"}
+  - {"path": "rattle/compiler/backend/link/tests/src/file.rt", "change": "edited", "why": "The three empty section headers, and tests of the line tables that follow the header table (#234); a test that the build id doesn't forget what is before a certain number (#496)"}
   - {"path": "rattle/compiler/driver/src/lib.rt", "change": "edited", "why": "Declare the module `positions`, the file and line of each function (#234)"}
   - {"path": "rattle/compiler/cli/src/arguments.rt", "change": "edited", "why": "`-g` and `--debug-info`, which only `build` takes, and not with `--incremental`, `--watch`, `--image` or Windows (#234)"}
   - {"path": "rattle/compiler/cli/src/steps.rt", "change": "edited", "why": "`link_inputs` adds line tables to a debug build's executable (#234)"}
@@ -1153,7 +1153,7 @@ files:
   - {"path": "rattle/compiler/backend/codegen/optimizing/passes/simplify/src/steps/runs.rt", "change": "edited", "why": "The room before a run of index checks is computed before the writes of phi registers that end its block, so that a function with such a run is optimized in full (#287)"}
   - {"path": "rattle/compiler/backend/codegen/optimizing/tests/notes/src/main.rt", "change": "edited", "why": "A sample with a run of index checks, which got a note before (#287)"}
   - {"path": "rattle/compiler/backend/codegen/optimizing/tests/notes/stdout", "change": "edited", "why": "A sample with a run of index checks, which got a note before (#287)"}
-  - {"path": "rattle/bootstrap/steps.sh", "change": "edited", "why": "`write_shims`, so that the image's Rust source can be written without a full stage 2 (#291); `dependencies` adds the crates of a `windows.deps` file when `TARGET=x86_64-windows` is set (#291); `crates` walks the graph in one awk process, from anthropics/rattle#382 (#217)"}
+  - {"path": "rattle/bootstrap/steps.sh", "change": "edited", "why": "`write_shims`, so that the image's Rust source can be written without a full stage 2 (#291); `dependencies` adds the crates of a `windows.deps` file when `TARGET=x86_64-windows` is set (#291); `crates` walks the graph in one awk process, from anthropics/rattle#382 (#217); `write_manifest` and `jobs_that_fit`, shared with the source-build check"}
   - {"path": "rattle/compiler/cli/rattle/src/config.rt", "change": "edited", "why": "`object -O3 --target x86_64-windows` makes its workers for Windows (#294); on Windows, the error that says O3 has no room for its tables says what to do there (#313)"}
   - {"path": "rattle/tools/format/src/lib.rt", "change": "edited", "why": "The formatter is built for Windows too, so the Windows package can hold rattle_format.exe"}
   - {"path": "rattle/tools/format/cli/src/main.rt", "change": "edited", "why": "The formatter is built for Windows too, so the Windows package can hold rattle_format.exe"}
@@ -1180,6 +1180,10 @@ files:
   - {"path": "rattle/compiler/syntax/tests/src/items.rt", "change": "edited", "why": "Test the messages for an attribute with a path and for `extern` without an ABI (#6)"}
   - {"path": "rattle/compiler/driver/src/outputs.rt", "change": "edited", "why": "A crate's `#![targets]` is checked against the session's target, not always Linux (#294); the bodies of a crate with a failed constant are checked and its errors put in source order (#11)"}
   - {"path": "rattle/compiler/driver/tests/src/lib.rt", "change": "edited", "why": "Run the tests of the twin rule (#294), of a source's byte order mark (#291), of the Windows spelling of source roots (#291) and of `build` refusing the Windows target and of `link` taking it (#294); the tests of a failed constant that hides no body error (#11)"}
+  - {"path": "rattle/compiler/driver/tests/src/edits.rt", "change": "edited", "why": "`build_from` takes the path of the root, for the tests of a `.rs` root (#1710)"}
+  - {"path": "rattle/compiler/driver/tests/proofs/ForTests/Edits.antt", "change": "edited", "why": "The loops are in `build_from` now, so their two proofs have its name"}
+  - {"path": "rattle/compiler/driver/tests/proofs/Invariants/ForTests/Edits.antt", "change": "edited", "why": "The loops are in `build_from` now, so their invariants have its name"}
+  - {"path": "rattle/compiler/driver/tests/proofs/Invariants/ForTests.antt", "change": "edited", "why": "The name of those invariants is `edits-build_from`"}
   - {"path": "rattle/compiler/driver/src/constants.rt", "change": "edited", "why": "A failed constant no longer ends the resolution: the crate's bodies are checked too, and a constant or body that only fails because of another failed constant is not told again (#11)"}
   - {"path": "rattle/compiler/driver/src/scope.rt", "change": "edited", "why": "When constants failed, the errors of the bodies are added in source order, and the crate stays unresolved so that nothing is made from it (#11)"}
   - {"path": "rattle/compiler/driver/src/error.rt", "change": "edited", "why": "An error can say that it only follows from a failed constant (#11)"}
@@ -1228,6 +1232,7 @@ files:
   - {"path": "rattle/tests/prover/imports.sh", "change": "edited", "why": "The library's theorem step is given --then-typing"}
   - {"path": "rattle/tests/prover/large.sh", "change": "edited", "why": "The library's theorem step is given --then-typing"}
   - {"path": "rattle/tests/prover/refusals.sh", "change": "edited", "why": "The library's theorem step is given --then-typing"}
+  - {"path": "rattle/tests/prover/refusals.sh", "change": "edited", "why": "Test that the proof of a source with a U+FEFF at its start is current until the file changes (#1710)"}
   - {"path": "rattle/tests/prover/steps.sh", "change": "edited", "why": "The library's theorem step is given --then-typing"}
   - {"path": "rattle/tests/prover/swapped.sh", "change": "edited", "why": "The library's theorem step is given --then-typing"}
   - {"path": "rattle/tests/prover/axioms/refusals.sh", "change": "edited", "why": "The library's theorem step is given --then-typing"}
@@ -1283,6 +1288,8 @@ files:
   - {"path": "rattle/compiler/syntax/tests/src/items.rt", "change": "edited", "why": "A missing `,` in a list is reported as `,` or the closing bracket"}
   - {"path": "rattle/compiler/syntax/expand/src/conditions.rt", "change": "edited", "why": "The build's configuration says whether a crate checks at run time (`has_checks`), as `has_lossy_casts` says whether `as` wraps."}
   - {"path": "rattle/compiler/driver/src/modules.rt", "change": "edited", "why": "`Session::set_checks`, beside `set_lossy_casts`."}
+  - {"path": "rattle/compiler/driver/src/modules.rt", "change": "edited", "why": "Keep whether a U+FEFF came before a source, and give the bytes as they were read (#1710)"}
+  - {"path": "rattle/compiler/driver/src/modules/rs_files.rt", "change": "edited", "why": "A `.rs` file loses one U+FEFF at its start and no second one, as in rustc (#1710)"}
   - {"path": "rattle/compiler/resolve/src/collect/options.rt", "change": "edited", "why": "A crate that the build asked for checks gets the dialect's `checked_operations` in every module; it is in `is_same`."}
   - {"path": "rattle/compiler/resolve/src/definitions.rt", "change": "edited", "why": "`prints_panics`: a crate that is unconfined, or is built with checks, prints its panics and knows their place."}
   - {"path": "rattle/compiler/resolve/src/resolver.rt", "change": "edited", "why": "The std prelude with the printing `panic!`, `unwrap` and `expect` follows `prints_panics`, not only `is_unconfined`."}
@@ -1294,6 +1301,7 @@ files:
   - {"path": "rattle/compiler/cli/rattle/src/build/jobs.rt", "change": "edited", "why": "A build's session turns the run-time checks on for each crate that is not a library's, unless `--unchecked`."}
   - {"path": "rattle/compiler/cli/rattle/src/build.rt", "change": "edited", "why": "`--unchecked` makes the build say so in a note."}
   - {"path": "rattle/compiler/cli/rattle/src/inputs.rt", "change": "edited", "why": "The checksum of a crate's options has `--checks`, so a kept session notices the change."}
+  - {"path": "rattle/compiler/cli/rattle/src/inputs.rt", "change": "edited", "why": "The checksum of a source is of all its bytes, a U+FEFF at its start included (#1710)"}
   - {"path": "rattle/tests/unproved/BUILD.bazel", "change": "edited", "why": "`checks_test`: an unproved build checks at run time."}
   - {"path": "rattle/tests/unproved/pointers.sh", "change": "edited", "why": "The build says `--unchecked`: a baseline build with checks refuses the static that points to a dependency function that holds a place."}
   - {"path": "rattle/compiler/backend/tests/steps.sh", "change": "edited", "why": "The steps of a crate that is not the library's say `--checks`, as `build` checks it, so that both give one executable."}
@@ -1423,6 +1431,16 @@ files:
   - {"path": "rattle/compiler/resolve/src/definitions.rt", "change": "edited", "why": "`Version`: which modules see an impl of the library's, those whose operations are checked or those whose comparisons have no laws. `rattle build --unproved` checks plain Rattle's operations, and gave it the dialect's comparisons too."}
   - {"path": "rattle/compiler/resolve/src/definitions/members.rt", "change": "edited", "why": "`is_in_use` goes by `Version`, so an unproved build of plain Rattle keeps the library's own comparisons."}
   - {"path": "rattle/tests/unproved/BUILD.bazel", "change": "edited", "why": "`second_versions_test`: each method that the library has in two versions compiles in plain Rattle, with the checks at run time and without."}
+  - {"path": "rattle/compiler/backend/link/BUILD.bazel", "change": "edited", "why": "It depends on `compiler/encoding`, whose checksum makes the build ids (#496)"}
+  - {"path": "rattle/compiler/backend/link/src/elf/build_id.rt", "change": "edited", "why": "The build id is made with the checksum of `compiler/encoding`: `FoldHasher` forgets what is before a certain number; the contracts of `hash_words` and `hash_bytes` say which hash they are; how many words the pieces and the holes of a rope give is hashed too (#496)"}
+  - {"path": "rattle/compiler/backend/link/src/relink/image.rt", "change": "edited", "why": "The new id of a patched executable is made with the checksum of `compiler/encoding`: `FoldHasher` could forget the first link and the patches before; the contract of `hash_all` says what it gives (#496)"}
+  - {"path": "rattle/compiler/backend/link/tests/src/relink.rt", "change": "edited", "why": "Tests that the id after a patch depends on the first link, and that two ids stay different after the same patches (#496)"}
+  - {"path": "rattle/compiler/backend/link/src/relink.rt", "change": "edited", "why": "Contracts of `Patch::offset` and `Patch::bytes`, for the proof of the new build id (#496)"}
+  - {"path": "rattle/compiler/backend/link/specs/Internal.antt", "change": "edited", "why": "Names `BuildId`, what the build id of a patched executable is (#496)"}
+  - {"path": "rattle/compiler/backend/link/specs/Lemmas.antt", "change": "edited", "why": "Names `BuildId`, the proof that the build id after some patches doesn't forget the one before them (#496)"}
+  - {"path": "rattle/compiler/backend/link/proofs/Answers/Elf/BuildId.antt", "change": "edited", "why": "The proof of the contract of `hash_bytes`, and new names of known facts for `hash_rope` (#496)"}
+  - {"path": "rattle/compiler/backend/link/proofs/Answers/Relink/Image.antt", "change": "edited", "why": "The proof of the contract of `hash_all` (#496)"}
+  - {"path": "rattle/compiler/backend/link/proofs/Invariants/Relink/Image.antt", "change": "edited", "why": "The loop invariant for the contract of `hash_all` (#496)"}
   - {"path": "antt/kernels/proved/Cargo.toml", "change": "edited", "why": "Two test programs, for frames that are refused"}
   - {"path": "antt/kernels/proved/src/lib.rs", "change": "edited", "why": "Tables are made after the grammar has taken a part, limits are read within the refusal of a frame, and the trial for overflow checks loses no panic hook"}
   - {"path": "antt/kernels/proved/src/census.rs", "change": "edited", "why": "A closed or unknown table is counted as absent"}
@@ -1597,6 +1615,8 @@ files:
   - {"path": "antt/docs/soundness-record.md", "change": "edited", "why": "Row E269 is shut: what it was, which releases, how it was found, which tests hold it"}
   - {"path": "rattle/tests/ffi/called/BUILD.bazel", "change": "edited", "why": "The status of a pass is 100, not 0, which a broken adapter can give by chance"}
   - {"path": "rattle/tests/ffi/called/callers.c", "change": "edited", "why": "A failed check ends the program from C, so no adapter can turn its number into a pass"}
+  - {"path": "rattle/reference/stage0/stage0.sh", "change": "edited", "why": "`--check`: stops after MIR and translates only the named crates, for the source-build check in CI"}
+  - {"path": "rattle/reference/stage0/README.md", "change": "edited", "why": "Documents `--check`"}
   - {"path": "rattle/compiler/test-harness/defs.bzl", "change": "edited", "why": "printing_test with in_source declares the package's files and the libraries' files as data, so a sandbox or a remote executor finds what the test reads"}
   - {"path": "rattle/compiler/driver/tests/programs/BUILD.bazel", "change": "edited", "why": "the filegroup `corpus`: every file that a test reads by a relative path from its own folder"}
   - {"path": "rattle/tests/language/futures/stack/BUILD.bazel", "change": "edited", "why": "`corpus_programs` exports the programs that another package reads by path"}
