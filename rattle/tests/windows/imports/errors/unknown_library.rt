@@ -1,0 +1,13 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// The list has a `send`, which is not the one of this library. The link doesn't know the library, and would take the one
+// of `ws2_32.dll`, so the compiler refuses the name, for Linux too: such an object can be linked for Windows.
+#[link(name = "mylib")]
+unsafe extern "win64" {
+    fn send(socket: usize, data: *const u8, count: i32, flags: i32) -> i32;
+}
+
+fn main() -> u8 {
+    if unsafe { send(0, core::ptr::null(), 0, 0) } == 0 { 0 } else { 1 }
+}

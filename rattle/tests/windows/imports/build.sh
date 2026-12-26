@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # build.sh COMPILER LIBDIR OUT LINKER: links each program of src/ for Windows into OUT/NAME.exe, reads each file back
-# with check_mapped.py, and requires that each program of errors/ is refused with its message. Run the files on
-# Windows with run.cmd.
+# with check_mapped.py, and requires that each program of errors/ is refused with its message, by the compiler or by the
+# link. One of them, conditional_library.rs, is refused only if it is compiled for Windows: compiled for Linux, it has
+# to link. Run the files of src/ on Windows with run.cmd.
 #
 # COMPILER is a `rattle` (or `bootstrap`) that makes the objects, LINKER is the program `link_windows`. LIBDIR holds
 # the standard library built for Windows (`--target x86_64-windows`, which has `std::os::windows`): core, os, access,
@@ -41,6 +42,7 @@ declare -A table=(
   [pointer]="$printing,${k}SetLastError"
   [system]="$printing,${k}SetLastError,${k}GetCurrentProcessId"
   [table]="$printing,${k}SetLastError"
+  [library]="$printing,${k}SetLastError"
   [declared_unknown]=""
 )
 
@@ -68,16 +70,28 @@ refused() {
 }
 refused "imports \`NotInTheList\` from Windows, which is not in the list" system_import
 
-# A program that the compiler refuses, with the message that names the cause.
+# rejected MESSAGE FILE [OPTION...]: a program that the compiler refuses with these options, with the message that names the
+# cause. If it doesn't, this links the object for Windows and shows what the program would import.
 rejected() {
-  local message=$1 name=$2
-  if "$compiler" object --library-crates $libs --crate-name app --output "$out/$name.object" --baseline --target x86_64-windows "${options[@]}" "$here/errors/$name.rt" 2> "$out/$name.stderr"; then
-    echo "FAIL: errors/$name.rt should have been refused by the compiler"; exit 1
+  local message=$1 file=$2 name=${2%.*}
+  if "$compiler" object --library-crates $libs --crate-name app --output "$out/$name.object" --baseline "${@:3}" "${options[@]}" "$here/errors/$file" 2> "$out/$name.stderr"; then
+    echo "FAIL: errors/$file should have been refused by the compiler (options: ${*:3})"
+    "$linker" link --unproved --target x86_64-windows --library-crates $libs --crate-name app --output "$out/$name.exe" "$out/$name.object" "$lib"/*.object &&
+      python3 -B "$checker" "$out/$name.exe"
+    exit 1
   fi
-  grep -qF -- "$message" "$out/$name.stderr" || { echo "FAIL: wrong message for errors/$name.rt:"; cat "$out/$name.stderr"; exit 1; }
-  echo "OK   rejected: errors/$name.rt: $message"
+  grep -qF -- "$message" "$out/$name.stderr" || { echo "FAIL: wrong message for errors/$file:"; cat "$out/$name.stderr"; exit 1; }
+  echo "OK   rejected: errors/$file ${*:3}: $message"
 }
-rejected 'expected `extern "C" fn() -> ()`, found `extern "win64" fn() -> ()`' system_not_c
+rejected 'expected `extern "C" fn() -> ()`, found `extern "win64" fn() -> ()`' system_not_c.rt --target x86_64-windows
+rejected "Windows' own functions come from" unknown_library.rt
+rejected "Windows' own functions come from" unknown_library.rt --target x86_64-windows
+
+# A `cfg` that doesn't hold removes the attribute, so the convention alone decides.
+rejected "Windows' own functions come from" conditional_library.rs --target x86_64-windows
+"$compiler" object --library-crates $libs --crate-name app --output "$out/conditional_library.object" --baseline "${options[@]}" "$here/errors/conditional_library.rs"
+"$linker" link --unproved --target x86_64-windows --library-crates $libs --crate-name app --output "$out/conditional_library.exe" "$out/conditional_library.object" "$lib"/*.object
+python3 -B "$checker" "$out/conditional_library.exe" --uses "$printing,ws2_32.dll!listen" --entry "$entry"
 
 refused "imports \`NotInTheList\` from Windows, which is not in the list" unknown_import
 refused "imports \`WaitOnAddress\` from Windows, which is not in the list" synch_import

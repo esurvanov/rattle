@@ -1,0 +1,6 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Rust's `import_name_type` says how a `raw-dylib` function is named in a 32-bit DLL. No step reads it, so it is refused.
+#[link(name = "a", kind = "raw-dylib", import_name_type = "undecorated")]
+unsafe extern "C" {}

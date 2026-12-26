@@ -1,0 +1,6 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// Rust's kind `link-arg` hands its name to the linker as an option. This linker takes none from the source.
+#[link(name = "a", kind = "link-arg")]
+unsafe extern "C" {}

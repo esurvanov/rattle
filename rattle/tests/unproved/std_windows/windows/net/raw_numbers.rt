@@ -1,0 +1,85 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The exact number that `as_raw_socket` gives, run on Windows. The program makes a socket with Winsock itself, so it
+//! knows the `SOCKET`, hands it to a type of `std::net` as the descriptor that `std` would have for it (the `SOCKET`
+//! plus 1, `os/windows/net/descriptor.rt`), and asks for it back. Then it compares the two numbers of sockets that `std`
+//! made. rustc can't compile this file, since its sockets have no descriptor on Windows: `../raw_sockets.rt` is for
+//! both. It prints `raw numbers ok`, or exits with the number of the first check that failed.
+
+use std::fs::File;
+use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::windows::prelude::*;
+
+const AF_INET: i32 = 2;
+const SOCK_STREAM: i32 = 1;
+const SOCK_DGRAM: i32 = 2;
+const WSAENOTSOCK: i32 = 10038;
+
+#[link(name = "ws2_32")]
+unsafe extern "system" {
+    fn WSASocketW(family: i32, kind: i32, protocol: i32, info: *mut u8, group: u32, flags: u32) -> usize;
+    fn getsockname(socket: usize, name: *mut u8, size: *mut i32) -> i32;
+    safe fn WSAGetLastError() -> i32;
+}
+
+fn check(number: i32, is_right: bool) {
+    if !is_right {
+        println!("check {number} failed");
+        std::process::exit(number);
+    }
+}
+
+/// A new `SOCKET`, and the descriptor that `std` has for it.
+fn made(kind: i32) -> (u64, i32) {
+    let socket = unsafe { WSASocketW(AF_INET, kind, 0, core::ptr::null_mut(), 0, 1) };
+    check(1, socket >= 4 && socket <= 0x7FFF_FFFC && socket % 4 == 0);
+    (socket as u64, socket as i32 + 1)
+}
+
+/// The port that Winsock has for the socket.
+fn port(socket: RawSocket) -> u16 {
+    let (mut name, mut size) = ([0u8; 16], 16i32);
+    let result = unsafe { getsockname(socket as usize, name.as_mut_ptr(), &mut size) };
+    if result == 0 { u16::from_be_bytes([name[2], name[3]]) } else { 0 }
+}
+
+/// Whether `socket` is the descriptor less 1.
+fn is_behind(socket: RawSocket, descriptor: i32) -> bool {
+    socket % 4 == 0 && socket == descriptor as u64 - 1
+}
+
+fn main() {
+    // `std` starts Winsock with its first socket.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let client = TcpStream::connect(address).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+
+    let (socket, descriptor) = made(SOCK_STREAM);
+    check(2, unsafe { TcpStream::from_raw_fd(descriptor) }.as_raw_socket() == socket);
+    let (socket, descriptor) = made(SOCK_STREAM);
+    check(3, unsafe { TcpListener::from_raw_fd(descriptor) }.as_raw_socket() == socket);
+    let (socket, descriptor) = made(SOCK_DGRAM);
+    check(4, unsafe { UdpSocket::from_raw_fd(descriptor) }.as_raw_socket() == socket);
+
+    check(5, is_behind(listener.as_raw_socket(), listener.as_raw_fd()));
+    check(6, is_behind(client.as_raw_socket(), client.as_raw_fd()));
+    check(7, is_behind(server.as_raw_socket(), server.as_raw_fd()));
+    check(8, is_behind(udp.as_raw_socket(), udp.as_raw_fd()));
+    check(9, port(listener.as_raw_socket()) == address.port());
+    check(10, port(client.as_raw_socket()) == client.local_addr().unwrap().port());
+    check(11, port(server.as_raw_socket()) == address.port());
+    check(12, port(udp.as_raw_socket()) == udp.local_addr().unwrap().port());
+
+    // A file is no socket, whatever type owns it.
+    let file = File::open(std::env::current_exe().unwrap()).unwrap();
+    let stream = TcpStream::from(OwnedFd::from(file));
+    check(13, stream.as_raw_socket() == u64::MAX);
+    let (mut name, mut size) = ([0u8; 16], 16i32);
+    let result = unsafe { getsockname(stream.as_raw_socket() as usize, name.as_mut_ptr(), &mut size) };
+    check(14, result == -1 && WSAGetLastError() == WSAENOTSOCK);
+    println!("raw numbers ok");
+}
