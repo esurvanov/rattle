@@ -66,6 +66,8 @@ BAZEL_FLAGS = ["--jobs=4", "--local_resources=cpu=4", "--local_resources=memory=
 BUILD_FLAGS = ["--define", "checked=off", "--keep_going"]
 TEST_FLAGS = ["--define", "checked=off", "--keep_going", "--flaky_test_attempts=2", "--test_output=errors"]
 
+NO_TESTS = 4        # Bazel's status when the build passed and no target was a test
+
 
 def lockfile_flag(cwd):
     """`error` where the workspace has a MODULE.bazel.lock (a change that moves a dependency then fails instead of
@@ -452,7 +454,12 @@ def run_shard(shards_file, kind, index, root, bazel="bazel", runner=subprocess.c
         verb = ["test", *TEST_FLAGS] if s["ws"] == "rattle" else ["build", *BUILD_FLAGS]
         bep = tmp / f"bep-{kind}-{index}-{n}.json"
         seen.append(bep)
-        rc = runner([bazel, *verb, *BAZEL_FLAGS, lockfile_flag(cwd), f"--build_event_json_file={bep}", f"--target_pattern_file={labels}"], cwd=cwd)
+        common = [*BAZEL_FLAGS, lockfile_flag(cwd), f"--build_event_json_file={bep}", f"--target_pattern_file={labels}"]
+        rc = runner([bazel, *verb, *common], cwd=cwd)
+        if rc == NO_TESTS and kind == "proofs" and verb[0] == "test":
+            # A proof target can be a library or a filegroup, whose proofs run when it is built. The build gives the answer.
+            print("these proof targets hold no test: bazel build decides")
+            rc = runner([bazel, "build", *BUILD_FLAGS, *common], cwd=cwd)
         status = status or rc
         left = free(cwd if cwd.exists() else ".")
         # the written size per package is what tools/ci/bazel_timings.json and docs/ci.md should be refreshed from
