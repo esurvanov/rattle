@@ -662,7 +662,7 @@ files:
   - {"path": "rattle/compiler/syntax/src/parser/item_text.rt", "change": "edited", "why": "Treat `ghost` items as semicolon-terminated, so an item scanner does not cut them at their first brace group (#116)"}
   - {"path": "rattle/compiler/syntax/specs/ItemText.antt", "change": "edited", "why": "The spec of the same change: `ends_in_semicolon` includes `ghost` (#116)"}
   - {"path": "antt/crates/antt/tests/unifier_rules/SitesMatch.antt", "change": "edited", "why": "Two functions with an `unfold … in` over a recursive call's result are admitted (#31)"}
-  - {"path": "rattle/bazel/run_tests.sh", "change": "edited", "why": "`has_message` accepts a panic line that starts with `thread 'NAME' `"}
+  - {"path": "rattle/bazel/run_tests.sh", "change": "edited", "why": "`has_message` accepts a panic line that starts with `thread 'NAME' `; `ulimit -c 0`: a panicking test leaves no core file and no \"(core dumped)\" in the messages that the runner compares"}
   - {"path": "rattle/bazel/proofs.bzl", "change": "edited", "why": "A crate with `proved = False` gets `--lossy-casts`, so its `as` keeps the low bits, as in Rust"}
   - {"path": "rattle/docs/GUIDE.md", "change": "edited", "why": "Say what `as` does in `rattle build --unproved` and with `proved = False`; clarify that `cargo rattle` packs crates but is not a full package manager with an index and dependency resolution; `static mut` is supported (#227)"}
   - {"path": "rattle/examples/zlib/blocks/src/header.rt", "change": "edited", "why": "`same_run` also promises that the run stops at a different byte or at its limit"}
@@ -1627,3 +1627,11 @@ files:
   - {"path": "rattle/tests/ffi/called/callers.c", "change": "edited", "why": "A failed check ends the program from C, so no adapter can turn its number into a pass"}
   - {"path": "rattle/reference/stage0/stage0.sh", "change": "edited", "why": "`--check`: stops after MIR and translates only the named crates, for the source-build check in CI"}
   - {"path": "rattle/reference/stage0/README.md", "change": "edited", "why": "Documents `--check`"}
+  - {"path": "rattle/compiler/test-harness/defs.bzl", "change": "edited", "why": "printing_test with in_source declares the package's files and the libraries' files as data, so a sandbox or a remote executor finds what the test reads"}
+  - {"path": "rattle/compiler/driver/tests/programs/BUILD.bazel", "change": "edited", "why": "the filegroup `corpus`: every file that a test reads by a relative path from its own folder"}
+  - {"path": "rattle/tests/language/futures/stack/BUILD.bazel", "change": "edited", "why": "`corpus_programs` exports the programs that another package reads by path"}
+  - {"path": "rattle/compiler/backend/build/tests/executables/copies/BUILD.bazel", "change": "edited", "why": "`corpus_samples` exports the folder that another package reads by path"}
+  - {"path": "rattle/compiler/backend/build/tests/executables/beside/BUILD.bazel", "change": "edited", "why": "`corpus_sample` exports the folder that another package reads by path"}
+  - {"path": "rattle/compiler/backend/passes/quick-specialize/tests/declared/BUILD.bazel", "change": "edited", "why": "`corpus_samples` exports the folder that another package reads by path"}
+  - {"path": "rattle/compiler/backend/passes/quick-specialize/tests/cold/BUILD.bazel", "change": "edited", "why": "`corpus_sample` exports the folder that another package reads by path"}
+  - {"path": "rattle/compiler/backend/codegen/quick/tests/fetches/BUILD.bazel", "change": "edited", "why": "`corpus_sample` exports the folder that another package reads by path"}
